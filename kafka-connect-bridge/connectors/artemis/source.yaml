@@ -1,0 +1,18 @@
+apiVersion: kafka.jikkou.io/v1beta1
+kind: KafkaConnector
+metadata:
+  name: artemis-source
+  labels:
+    kafka.jikkou.io/connect-cluster: bridge
+spec:
+  connectorClass: org.apache.camel.kafkaconnector.jmsapacheartemissource.CamelJmsapacheartemissourceSourceConnector
+  tasksMax: 1
+  state: RUNNING
+  config:
+    topics: bridge.from.artemis
+    key.converter: org.apache.kafka.connect.storage.StringConverter
+    value.converter: org.apache.kafka.connect.storage.StringConverter
+    camel.kamelet.jms-apache-artemis-source.brokerURL: ${env:ARTEMIS_BROKER_URL}
+    camel.kamelet.jms-apache-artemis-source.destinationName: ${env:ARTEMIS_SOURCE_QUEUE}
+    camel.component.jms.username: ${env:ARTEMIS_USERNAME}
+    camel.component.jms.password: ${env:ARTEMIS_PASSWORD}

@@ -1,0 +1,23 @@
+apiVersion: kafka.jikkou.io/v1beta1
+kind: KafkaConnector
+metadata:
+  name: ibm-mq-sink
+  labels:
+    kafka.jikkou.io/connect-cluster: bridge
+spec:
+  connectorClass: com.ibm.eventstreams.connect.mqsink.MQSinkConnector
+  tasksMax: 1
+  state: RUNNING
+  config:
+    topics: bridge.to.ibm-mq
+    key.converter: org.apache.kafka.connect.storage.StringConverter
+    value.converter: org.apache.kafka.connect.storage.StringConverter
+    mq.queue.manager: ${env:MQ_QUEUE_MANAGER}
+    mq.connection.name.list: ${env:MQ_CONNECTION_NAME}
+    mq.channel.name: ${env:MQ_CHANNEL}
+    mq.queue: ${env:MQ_SINK_QUEUE}
+    mq.user.name: ${env:MQ_USERNAME}
+    mq.password: ${env:MQ_PASSWORD}
+    mq.user.authentication.mqcsp: "true"
+    mq.message.body.jms: "true"
+    mq.message.builder: com.ibm.eventstreams.connect.mqsink.builders.DefaultMessageBuilder

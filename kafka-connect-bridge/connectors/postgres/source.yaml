@@ -1,0 +1,23 @@
+apiVersion: kafka.jikkou.io/v1beta1
+kind: KafkaConnector
+metadata:
+  name: postgres-source
+  labels:
+    kafka.jikkou.io/connect-cluster: bridge
+spec:
+  connectorClass: io.confluent.connect.jdbc.JdbcSourceConnector
+  tasksMax: 1
+  state: RUNNING
+  config:
+    connection.url: ${env:PG_JDBC_URL}
+    connection.user: ${env:PG_USER}
+    connection.password: ${env:PG_PASSWORD}
+    query: SELECT id, payload FROM bridge.outbox
+    mode: incrementing
+    incrementing.column.name: id
+    topic.prefix: bridge.from.postgres
+    poll.interval.ms: "1000"
+    transforms: unwrap
+    transforms.unwrap.type: org.apache.kafka.connect.transforms.ExtractField$Value
+    transforms.unwrap.field: payload
+    value.converter: org.apache.kafka.connect.storage.StringConverter

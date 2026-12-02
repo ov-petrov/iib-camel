@@ -1,0 +1,25 @@
+apiVersion: kafka.jikkou.io/v1beta1
+kind: KafkaConnector
+metadata:
+  name: postgres-sink
+  labels:
+    kafka.jikkou.io/connect-cluster: bridge
+spec:
+  connectorClass: io.confluent.connect.jdbc.JdbcSinkConnector
+  tasksMax: 1
+  state: RUNNING
+  config:
+    topics: bridge.to.postgres
+    connection.url: ${env:PG_JDBC_URL}
+    connection.user: ${env:PG_USER}
+    connection.password: ${env:PG_PASSWORD}
+    table.name.format: bridge.inbox
+    insert.mode: upsert
+    pk.mode: kafka
+    pk.fields: kafka_topic,kafka_partition,kafka_offset
+    auto.create: "false"
+    auto.evolve: "false"
+    value.converter: org.apache.kafka.connect.storage.StringConverter
+    transforms: wrap
+    transforms.wrap.type: org.apache.kafka.connect.transforms.HoistField$Value
+    transforms.wrap.field: payload

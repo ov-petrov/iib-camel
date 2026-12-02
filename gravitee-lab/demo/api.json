@@ -1,0 +1,88 @@
+{
+  "api": {
+    "id": "5d90a89e-e769-4566-94c0-d1f61c36bfb2",
+    "crossId": "iib-camel-gravitee-lab-http-proxy",
+    "name": "Gravitee Lab HTTP Proxy",
+    "apiVersion": "1.0.0",
+    "definitionVersion": "V4",
+    "type": "PROXY",
+    "description": "Учебный HTTP-прокси с политикой для заголовка ответа.",
+    "listeners": [
+      {
+        "type": "HTTP",
+        "paths": [
+          {
+            "path": "/lab"
+          }
+        ],
+        "entrypoints": [
+          {
+            "type": "http-proxy"
+          }
+        ]
+      }
+    ],
+    "endpointGroups": [
+      {
+        "name": "upstream",
+        "type": "http-proxy",
+        "endpoints": [
+          {
+            "name": "hello",
+            "type": "http-proxy",
+            "weight": 1,
+            "inheritConfiguration": false,
+            "configuration": {
+              "target": "http://upstream:8080"
+            }
+          }
+        ]
+      }
+    ],
+    "flowExecution": {
+      "mode": "DEFAULT",
+      "matchRequired": false
+    },
+    "flows": [
+      {
+        "name": "Hello response",
+        "enabled": true,
+        "selectors": [
+          {
+            "type": "HTTP",
+            "path": "/hello",
+            "pathOperator": "EQUALS",
+            "methods": [
+              "GET"
+            ]
+          }
+        ],
+        "response": [
+          {
+            "name": "Lab response header",
+            "enabled": true,
+            "policy": "lab-response-header",
+            "configuration": {
+              "value": "hello-gravitee"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "plans": [
+    {
+      "name": "Keyless",
+      "definitionVersion": "V4",
+      "description": "Доступ к учебному API без подписки и ключа.",
+      "status": "PUBLISHED",
+      "mode": "STANDARD",
+      "type": "API",
+      "validation": "AUTO",
+      "security": {
+        "type": "KEY_LESS"
+      },
+      "flows": []
+    }
+  ]
+}

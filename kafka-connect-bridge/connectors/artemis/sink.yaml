@@ -1,0 +1,18 @@
+apiVersion: kafka.jikkou.io/v1beta1
+kind: KafkaConnector
+metadata:
+  name: artemis-sink
+  labels:
+    kafka.jikkou.io/connect-cluster: bridge
+spec:
+  connectorClass: org.apache.camel.kafkaconnector.jmsapacheartemissink.CamelJmsapacheartemissinkSinkConnector
+  tasksMax: 1
+  state: RUNNING
+  config:
+    topics: bridge.to.artemis
+    key.converter: org.apache.kafka.connect.storage.StringConverter
+    value.converter: org.apache.kafka.connect.storage.StringConverter
+    camel.kamelet.jms-apache-artemis-sink.brokerURL: ${env:ARTEMIS_BROKER_URL}
+    camel.kamelet.jms-apache-artemis-sink.destinationName: ${env:ARTEMIS_SINK_QUEUE}
+    camel.component.jms.username: ${env:ARTEMIS_USERNAME}
+    camel.component.jms.password: ${env:ARTEMIS_PASSWORD}

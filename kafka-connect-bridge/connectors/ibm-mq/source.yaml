@@ -1,0 +1,23 @@
+apiVersion: kafka.jikkou.io/v1beta1
+kind: KafkaConnector
+metadata:
+  name: ibm-mq-source
+  labels:
+    kafka.jikkou.io/connect-cluster: bridge
+spec:
+  connectorClass: com.ibm.eventstreams.connect.mqsource.MQSourceConnector
+  tasksMax: 1
+  state: RUNNING
+  config:
+    topic: bridge.from.ibm-mq
+    key.converter: org.apache.kafka.connect.storage.StringConverter
+    value.converter: org.apache.kafka.connect.storage.StringConverter
+    mq.queue.manager: ${env:MQ_QUEUE_MANAGER}
+    mq.connection.name.list: ${env:MQ_CONNECTION_NAME}
+    mq.channel.name: ${env:MQ_CHANNEL}
+    mq.queue: ${env:MQ_SOURCE_QUEUE}
+    mq.user.name: ${env:MQ_USERNAME}
+    mq.password: ${env:MQ_PASSWORD}
+    mq.user.authentication.mqcsp: "true"
+    mq.message.body.jms: "true"
+    mq.record.builder: com.ibm.eventstreams.connect.mqsource.builders.DefaultRecordBuilder

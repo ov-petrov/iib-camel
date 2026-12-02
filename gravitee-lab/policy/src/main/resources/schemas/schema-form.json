@@ -1,0 +1,12 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "value": {
+      "type": "string",
+      "title": "Header value",
+      "description": "Value assigned to the X-Lab-Policy response header.",
+      "default": "hello-gravitee"
+    }
+  }
+}

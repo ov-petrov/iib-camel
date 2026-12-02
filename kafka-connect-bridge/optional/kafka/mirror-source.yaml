@@ -1,0 +1,25 @@
+apiVersion: kafka.jikkou.io/v1beta1
+kind: KafkaConnector
+metadata:
+  name: upstream-kafka-source
+  labels:
+    kafka.jikkou.io/connect-cluster: bridge
+spec:
+  connectorClass: org.apache.kafka.connect.mirror.MirrorSourceConnector
+  tasksMax: 1
+  state: RUNNING
+  config:
+    source.cluster.alias: upstream
+    source.cluster.bootstrap.servers: ${env:UPSTREAM_KAFKA_BOOTSTRAP_SERVERS}
+    target.cluster.alias: downstream
+    target.cluster.bootstrap.servers: ${env:KAFKA_BOOTSTRAP_SERVERS}
+    topics: 'bridge\.export'
+    replication.factor: ${env:CONNECT_STORAGE_RF}
+    sync.topic.acls.enabled: "false"
+    sync.topic.configs.enabled: "false"
+    emit.offset-syncs.enabled: "false"
+    heartbeats.replication.enabled: "false"
+    refresh.topics.interval.seconds: "10"
+    key.converter: org.apache.kafka.connect.converters.ByteArrayConverter
+    value.converter: org.apache.kafka.connect.converters.ByteArrayConverter
+    header.converter: org.apache.kafka.connect.converters.ByteArrayConverter

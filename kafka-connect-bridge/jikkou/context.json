@@ -1,0 +1,7 @@
+{
+  "currentContext": "bridge",
+  "bridge": {
+    "configFile": "jikkou/bridge.conf",
+    "configProps": {}
+  }
+}
