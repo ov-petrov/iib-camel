@@ -1,9 +1,36 @@
 # iib-camel
 
-Репозиторий объединяет инструмент анализа потоков IBM Integration Bus (IIB/ACE) и конвертации поддерживаемого
-подмножества, а также самостоятельный Spring Boot и Apache Camel runtime для интеграций, переносимых вручную.
-
 > [English version](README.md)
+
+## Оглавление
+
+- [Структура репозитория](#структура-репозитория)
+- [Возможности конвертера](#возможности)
+- [Архитектура конвертера и runtime](#архитектура)
+- [Сборка](#сборка)
+- [Примеры CLI](#примеры-cli)
+- [Документация](#документация)
+- [Лицензия](#лицензия)
+
+## Структура репозитория
+
+В репозитории собраны конвертер IIB/ACE, приложения для исполнения интеграций и отдельные стенды для Kafka Connect и API Management.
+
+| Каталог | Что в нём находится |
+|---|---|
+| [converter/](converter/) | CLI на Java 25 для анализа IIB/ACE и конвертации поддерживаемых конструкций. Исходники находятся в `src/main`, тесты и синтетические входы — в `src/test`. |
+| [runtime/](runtime/README.ru.md) | Самостоятельный Spring Boot и Apache Camel runtime на Java 21. Здесь находятся транспортные компоненты, доставка через PostgreSQL, модули интеграций и исполняемое приложение. |
+| [runtime-lite/](runtime-lite/README.ru.md) | Spring Boot runtime на Java 21 с JMS-входом, Java-обработчиками и PostgreSQL inbox/outbox с выходами JMS и Kafka. [xsd-tool](runtime-lite/xsd-tool/README.ru.md) генерирует Java DTO и образцы XML из XSD. |
+| [compatibility-tests/](compatibility-tests/README.ru.md) | Регрессионные проверки конвертера на Java 25. Модуль `legacy-runtime` запускает свежесгенерированные артефакты и проверяет их поведение. |
+| [kafka-connect-bridge/](kafka-connect-bridge/README.md) | Маршруты Kafka Connect для PostgreSQL, IBM MQ, Artemis и Kafka. Здесь лежат конфигурации Jikkou, сборка worker и манифесты Kubernetes/K3s. |
+| [gravitee-lab/](gravitee-lab/README.md) | Локальный практикум Gravitee API Management с демонстрационным HTTP API, собственной Java-политикой и проверочными сценариями. |
+| [deploy/](deploy/README.ru.md) | Конфигурации Docker Compose для внешних брокеров Artemis и IBM MQ и инструкция по запуску пилота. |
+| [examples/](examples/analyze/README.ru.md) | Демонстрационные входы IIB и команды для анализа потоков, подпотоков и инвентаризации очередей и топиков. |
+| [docs/](docs/) | Требования, стратегия тестирования, руководства по миграции, проектные решения и ход реализации. |
+| [.github/](.github/workflows/maven.yml) | GitHub Actions для Maven-проверок с раздельными заданиями по версиям Java. |
+
+В локальном рабочем дереве также может быть `confluent-platform/`. Это стенд с Kafka, REST Proxy и Schema Registry
+для проверки доступа к Kafka по HTTP. Команды запуска находятся в README этого каталога.
 
 ## Возможности
 
@@ -23,16 +50,12 @@ Java 21 реализует JMS-вход, Java-обработчики и PostgreS
 Корневой Maven reactor включает конвертер, runtime, runtime-lite и проект compatibility-тестов. У runtime также есть собственный
 родительский POM и reactor в каталоге `runtime/`, который задаёт требования к Java 21 и управляет модулями.
 
-| Модуль                                | Ответственность                                                                                         |
-|---------------------------------------|---------------------------------------------------------------------------------------------------------|
-| `converter/`                          | CLI на Java 25 для анализа IIB/ACE и конвертации поддерживаемого подмножества.                          |
-| `runtime/runtime-core/`               | Camel-транспорты, поддержка XML и конверты сообщений на Java 21.                                        |
-| `runtime/runtime-delivery/`           | Сервисы и хранение inbox/outbox в PostgreSQL.                                                           |
-| `runtime/modules/example-module/`     | Пример Java-обработчика и вручную заданного Camel XML-маршрута; передаёт байты сообщения без изменений. |
-| `runtime/runtime-app/`                | Исполняемое приложение Boot, связывающее библиотеки runtime и модули интеграций.                        |
-| `runtime-lite/`                       | Самостоятельный Spring Boot JMS runtime с inbox/outbox и выходами JMS/Kafka.                              |
-| `compatibility-tests/legacy-runtime/` | Тестовое окружение на Java 25 только для регрессионных проверок артефактов конвертера.                  |
-| `examples/analyze/`, `docs/`          | Иллюстративные входы для анализа, требования и руководство по миграции.                                 |
+| Модуль runtime | Ответственность |
+|---|---|
+| `runtime/runtime-core/` | Camel-транспорты, поддержка XML и конверты сообщений. |
+| `runtime/runtime-delivery/` | Сервисы и хранение inbox/outbox в PostgreSQL. |
+| `runtime/modules/example-module/` | Пример Java-обработчика и Camel XML-маршрута, который передаёт тело сообщения как байты. |
+| `runtime/runtime-app/` | Исполняемое приложение Boot, связывающее библиотеки runtime и модули интеграций. |
 
 ```mermaid
 flowchart TB

@@ -1,9 +1,35 @@
 # iib-camel
 
-A repository with an IIB/ACE analysis and supported-subset conversion tool, plus an independent Spring Boot and Apache
-Camel runtime for manually migrated integrations.
-
 > [Русская версия](README.ru.md)
+
+## Contents
+
+- [Repository layout](#repository-layout)
+- [Converter features](#what-it-does)
+- [Converter and runtime architecture](#architecture)
+- [Build](#build)
+- [CLI examples](#cli-examples)
+- [Documentation](#documentation)
+- [License](#license)
+
+## Repository layout
+
+The repository contains an IIB/ACE converter, integration runtimes, and labs for Kafka Connect and API management.
+
+| Directory | Contents |
+|---|---|
+| [converter/](converter/) | Java 25 CLI for IIB/ACE analysis and supported-subset conversion. Source code is in `src/main`, with tests and synthetic inputs in `src/test`. |
+| [runtime/](runtime/README.ru.md) | Java 21 Spring Boot and Camel runtime with transport components, PostgreSQL delivery, integration modules and an executable application. |
+| [runtime-lite/](runtime-lite/README.ru.md) | Java 21 Spring Boot runtime with JMS input, Java handlers, a PostgreSQL inbox/outbox, and JMS/Kafka outputs. The [XSD tool](runtime-lite/xsd-tool/README.ru.md) generates Java DTOs and sample XML. |
+| [compatibility-tests/](compatibility-tests/README.ru.md) | Java 25 converter regression tests. The `legacy-runtime` module runs freshly generated artifacts and checks their behavior. |
+| [kafka-connect-bridge/](kafka-connect-bridge/README.md) | Kafka Connect routes for PostgreSQL, IBM MQ, Artemis and Kafka, with Jikkou configuration, worker image build, and Kubernetes/K3s manifests. |
+| [gravitee-lab/](gravitee-lab/README.md) | Gravitee API Management lab with a sample HTTP API, a custom Java policy and smoke tests. |
+| [deploy/](deploy/README.ru.md) | Docker Compose configurations for Artemis and IBM MQ, plus pilot deployment instructions. |
+| [examples/](examples/analyze/README.ru.md) | Sample IIB inputs and commands for flow analysis and queue and topic inventory. |
+| [docs/](docs/) | Requirements, testing strategy, migration guides, design notes and implementation progress. |
+| [.github/](.github/workflows/maven.yml) | GitHub Actions Maven checks with separate jobs for each Java version. |
+
+Some local worktrees may also contain an optional `confluent-platform/` lab for Kafka, Schema Registry and REST Proxy.
 
 ## What it does
 
@@ -15,7 +41,7 @@ This is an experimental migration aid, not a complete IIB/ACE parser or a produc
 
 ## Architecture
 
-The repository contains independent projects. The Java 25 converter analyzes IIB/ACE inputs and generates artifacts
+The Java 25 converter analyzes IIB/ACE inputs and generates artifacts
 for a supported subset. The full Java 21 runtime uses Spring Boot and Camel. A separate Java 21 `runtime-lite` provides
 JMS input, Java processors, and a PostgreSQL outbox with JMS/Kafka outputs, without Camel. Neither runtime loads
 converter output automatically. Business behavior must be reviewed and implemented in Java modules.
@@ -23,16 +49,12 @@ converter output automatically. Business behavior must be reviewed and implement
 The root Maven reactor includes the converter, runtime, runtime-lite, and compatibility-test projects. The runtime also has its own
 parent POM and reactor under `runtime/`, which sets its Java 21 compiler target and manages its modules.
 
-| Module                                | Responsibility                                                                            |
-|---------------------------------------|-------------------------------------------------------------------------------------------|
-| `converter/`                          | Java 25 CLI for IIB/ACE analysis and supported-subset conversion.                         |
-| `runtime/runtime-core/`               | Java 21 Camel transports, XML support, and message envelopes.                             |
-| `runtime/runtime-delivery/`           | PostgreSQL inbox/outbox delivery services and persistence.                                |
-| `runtime/modules/example-module/`     | Example Java handler and manually authored Camel XML route; passes payload bytes through. |
-| `runtime/runtime-app/`                | Boot executable that wires the runtime libraries and integration modules.                 |
-| `runtime-lite/`                       | Standalone Spring Boot JMS runtime with inbox/outbox and JMS/Kafka outputs.                |
-| `compatibility-tests/legacy-runtime/` | Java 25 test-only environment for generated-artifact converter regression tests.          |
-| `examples/analyze/`, `docs/`          | Illustrative analysis inputs, requirements, and migration guidance.                       |
+| Runtime module | Responsibility |
+|---|---|
+| `runtime/runtime-core/` | Camel transports, XML support and message envelopes. |
+| `runtime/runtime-delivery/` | PostgreSQL inbox/outbox delivery services and persistence. |
+| `runtime/modules/example-module/` | Example Java handler and Camel XML route that passes the payload as bytes. |
+| `runtime/runtime-app/` | Spring Boot application that wires the runtime libraries and integration modules. |
 
 ```mermaid
 flowchart TB
