@@ -1,0 +1,56 @@
+package ru.petrovov.iib_camel.converter.esql.mapstruct;
+
+import java.util.List;
+
+public final class EsqlMapping {
+
+    private EsqlMapping() {
+    }
+
+    public enum Root {
+        INPUT,
+        OUTPUT
+    }
+
+    public record Position(int line, int column) {
+    }
+
+    public record Segment(String namespace, String name) {
+    }
+
+    public record Path(Root root, List<Segment> segments) {
+        public Path {
+            segments = List.copyOf(segments);
+        }
+    }
+
+    public record Program(String moduleName, List<Statement> statements) {
+        public Program {
+            statements = List.copyOf(statements);
+        }
+    }
+
+    public sealed interface Statement permits Assign, Branch {
+        Position position();
+    }
+
+    public record Assign(Position position, Path target, Value value) implements Statement {
+    }
+
+    public record Branch(Position position, Value left, Value right,
+                         List<Statement> whenTrue, List<Statement> whenFalse) implements Statement {
+        public Branch {
+            whenTrue = List.copyOf(whenTrue);
+            whenFalse = List.copyOf(whenFalse);
+        }
+    }
+
+    public sealed interface Value permits Text, Read {
+    }
+
+    public record Text(String value) implements Value {
+    }
+
+    public record Read(Path path) implements Value {
+    }
+}

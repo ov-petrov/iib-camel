@@ -1,0 +1,413 @@
+package ru.petrovov.iib_camel.converter.esql.mapstruct;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Segment;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
+
+public final class EsqlMapStructParser {
+
+    private static final Pattern XML_LOCAL_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]*");
+    private static final Set<String> SYNTAX_WORDS = Set.of(
+            "BEGIN", "BOOLEAN", "COMPUTE", "CREATE", "DECLARE", "ELSE", "ELSEIF", "END",
+            "FALSE", "FUNCTION", "IF", "MODULE", "NAMESPACE", "NULL", "REFERENCE",
+            "RETURN", "RETURNS", "SET", "THEN", "TO", "TRUE");
+    private static final int MAX_BRANCH_DEPTH = 128;
+
+    private EsqlMapStructParser() {
+    }
+
+    public static Program parse(String source) {
+        return new Parser(Objects.requireNonNull(source, "source")).parse();
+    }
+
+    private static IllegalArgumentException error(Position position, String reason) {
+        return new IllegalArgumentException(
+                "ESQL %d:%d: %s".formatted(position.line(), position.column(), reason));
+    }
+
+    private enum Kind {
+        WORD, QUOTED_NAME, STRING, DOT, COLON, EQUAL, LPAREN, RPAREN, SEMICOLON, EOF
+    }
+
+    private record Token(Kind kind, String text, Position position) {
+
+        boolean is(String word) {
+            return kind == Kind.WORD && text.equalsIgnoreCase(word);
+        }
+    }
+
+    private static final class Parser {
+
+        private final Lexer lexer;
+        private final Map<String, String> namespaces = new HashMap<>();
+        private final Map<String, Path> aliases = new HashMap<>();
+        private Token current;
+
+        Parser(String source) {
+            lexer = new Lexer(source);
+            current = lexer.next();
+        }
+
+        Program parse() {
+            while (current.is("DECLARE")) {
+                declaration(false);
+            }
+            expect("CREATE");
+            expect("COMPUTE");
+            expect("MODULE");
+            String moduleName = variableName().text();
+            while (current.is("DECLARE")) {
+                declaration(false);
+            }
+            expect("CREATE");
+            expect("FUNCTION");
+            expect("Main");
+            expect(Kind.LPAREN, "'('");
+            expect(Kind.RPAREN, "')'");
+            expect("RETURNS");
+            expect("BOOLEAN");
+            expect("BEGIN");
+            while (current.is("DECLARE")) {
+                declaration(true);
+            }
+            List<Statement> statements = statements(0, true);
+            expect("RETURN");
+            expect("TRUE");
+            expect(Kind.SEMICOLON, "';'");
+            expect("END");
+            expect(Kind.SEMICOLON, "';'");
+            expect("END");
+            expect("MODULE");
+            expect(Kind.SEMICOLON, "';'");
+            expect(Kind.EOF, "end of source");
+            return new Program(moduleName, statements);
+        }
+
+        private void declaration(boolean allowReference) {
+            expect("DECLARE");
+            Token name = variableName();
+            if (namespaces.containsKey(name.text()) || aliases.containsKey(name.text())
+                    || name.is("InputRoot") || name.is("OutputRoot")) {
+                throw error(name.position(), "duplicate or reserved declaration name '" + name.text() + "'");
+            }
+            if (accept("NAMESPACE")) {
+                String uri = expect(Kind.STRING, "a namespace URI string").text();
+                expect(Kind.SEMICOLON, "';'");
+                namespaces.put(name.text(), uri);
+            } else if (allowReference && accept("REFERENCE")) {
+                expect("TO");
+                Position position = current.position();
+                Path path = path();
+                if (path.root() != Root.INPUT) {
+                    throw error(position, "only input XMLNSC paths may be aliased");
+                }
+                expect(Kind.SEMICOLON, "';'");
+                aliases.put(name.text(), path);
+            } else {
+                throw error(current.position(), allowReference
+                        ? "only NAMESPACE and REFERENCE declarations are supported here"
+                        : "only NAMESPACE declarations are supported outside Main");
+            }
+        }
+
+        private List<Statement> statements(int depth, boolean topLevel) {
+            List<Statement> result = new ArrayList<>();
+            while (!current.is("END") && !(topLevel ? current.is("RETURN") : current.is("ELSE"))) {
+                if (current.is("SET")) {
+                    result.add(assignment());
+                } else if (current.is("IF")) {
+                    result.add(branch(depth));
+                } else {
+                    throw error(current.position(), "expected SET or IF, found " + describe(current));
+                }
+            }
+            return List.copyOf(result);
+        }
+
+        private Assign assignment() {
+            Position position = expect("SET").position();
+            Position targetPosition = current.position();
+            Path target = path();
+            if (target.root() != Root.OUTPUT) {
+                throw error(targetPosition, "SET target must be an OutputRoot.XMLNSC path");
+            }
+            expect(Kind.EQUAL, "'='");
+            Value value = value();
+            expect(Kind.SEMICOLON, "';'");
+            return new Assign(position, target, value);
+        }
+
+        private Branch branch(int depth) {
+            Position position = expect("IF").position();
+            if (depth >= MAX_BRANCH_DEPTH) {
+                throw error(position, "maximum IF nesting depth exceeded");
+            }
+            Value left = value();
+            expect(Kind.EQUAL, "'='");
+            Value right = value();
+            expect("THEN");
+            List<Statement> whenTrue = statements(depth + 1, false);
+            List<Statement> whenFalse = accept("ELSE") ? statements(depth + 1, false) : List.of();
+            expect("END");
+            expect("IF");
+            expect(Kind.SEMICOLON, "';'");
+            return new Branch(position, left, right, whenTrue, whenFalse);
+        }
+
+        private Value value() {
+            if (current.kind() == Kind.STRING) {
+                return new Text(consume().text());
+            }
+            Position position = current.position();
+            Path path = path();
+            if (path.root() != Root.INPUT) {
+                throw error(position, "only InputRoot.XMLNSC paths may be read");
+            }
+            return new Read(path);
+        }
+
+        private Path path() {
+            Token head = expect(Kind.WORD, "InputRoot, OutputRoot, or a declared input reference");
+            Root root;
+            List<Segment> segments = new ArrayList<>();
+            if (head.is("InputRoot") || head.is("OutputRoot")) {
+                root = head.is("InputRoot") ? Root.INPUT : Root.OUTPUT;
+                expect(Kind.DOT, "'.'");
+                if (current.kind() != Kind.WORD || !current.text().equals("XMLNSC")) {
+                    throw error(current.position(), "only the XMLNSC tree is supported");
+                }
+                consume();
+                expect(Kind.DOT, "'.' and an XML element");
+                segments.add(segment());
+            } else {
+                Path alias = aliases.get(head.text());
+                if (alias == null) {
+                    throw error(head.position(), "unknown input reference '" + head.text() + "'");
+                }
+                root = alias.root();
+                segments.addAll(alias.segments());
+            }
+            while (current.kind() == Kind.DOT) {
+                consume();
+                segments.add(segment());
+            }
+            return new Path(root, List.copyOf(segments));
+        }
+
+        private Segment segment() {
+            Token name = fieldName();
+            String namespace = "";
+            if (current.kind() == Kind.COLON) {
+                namespace = namespaces.get(name.text());
+                if (namespace == null) {
+                    throw error(name.position(), "unknown namespace prefix '" + name.text() + "'");
+                }
+                consume();
+                name = fieldName();
+            }
+            if (!XML_LOCAL_NAME.matcher(name.text()).matches()) {
+                throw error(name.position(), "invalid or unsupported XML local name '" + name.text() + "'");
+            }
+            return new Segment(namespace, name.text());
+        }
+
+        private Token fieldName() {
+            if (current.kind() == Kind.WORD || current.kind() == Kind.QUOTED_NAME) {
+                return consume();
+            }
+            throw error(current.position(), "expected an XML element name, found " + describe(current));
+        }
+
+        private Token variableName() {
+            Token name = expect(Kind.WORD, "a name");
+            if (SYNTAX_WORDS.stream().anyMatch(name::is)) {
+                throw error(name.position(), "expected a name, found keyword " + name.text());
+            }
+            return name;
+        }
+
+        private boolean accept(String word) {
+            if (!current.is(word)) {
+                return false;
+            }
+            consume();
+            return true;
+        }
+
+        private Token expect(String word) {
+            if (!current.is(word)) {
+                throw error(current.position(), "expected " + word + ", found " + describe(current));
+            }
+            return consume();
+        }
+
+        private Token expect(Kind kind, String expected) {
+            if (current.kind() != kind) {
+                throw error(current.position(), "expected " + expected + ", found " + describe(current));
+            }
+            return consume();
+        }
+
+        private Token consume() {
+            Token previous = current;
+            current = lexer.next();
+            return previous;
+        }
+
+        private static String describe(Token token) {
+            return switch (token.kind()) {
+                case EOF -> "end of source";
+                case STRING -> "a string literal";
+                default -> "'" + token.text() + "'";
+            };
+        }
+    }
+
+    private static final class Lexer {
+
+        private final String source;
+        private int index;
+        private int line = 1;
+        private int column = 1;
+
+        Lexer(String source) {
+            this.source = source;
+            if (startsWith("\uFEFF")) {
+                index++;
+            }
+        }
+
+        Token next() {
+            skipTrivia();
+            Position position = position();
+            if (atEnd()) {
+                return new Token(Kind.EOF, "", position);
+            }
+            char character = advance();
+            return switch (character) {
+                case '.' -> new Token(Kind.DOT, ".", position);
+                case ':' -> new Token(Kind.COLON, ":", position);
+                case '=' -> new Token(Kind.EQUAL, "=", position);
+                case '(' -> new Token(Kind.LPAREN, "(", position);
+                case ')' -> new Token(Kind.RPAREN, ")", position);
+                case ';' -> new Token(Kind.SEMICOLON, ";", position);
+                case '\'' -> delimited(Kind.STRING, character, position);
+                case '"' -> delimited(Kind.QUOTED_NAME, character, position);
+                default -> {
+                    if (!wordStart(character)) {
+                        throw error(position, "unsupported character '" + character + "'");
+                    }
+                    int start = index - 1;
+                    while (!atEnd() && wordPart(source.charAt(index))) {
+                        advance();
+                    }
+                    yield new Token(Kind.WORD, source.substring(start, index), position);
+                }
+            };
+        }
+
+        private Token delimited(Kind kind, char delimiter, Position position) {
+            StringBuilder value = new StringBuilder();
+            while (!atEnd()) {
+                char character = source.charAt(index);
+                if (character != delimiter) {
+                    int start = index;
+                    advance();
+                    value.append(source, start, index);
+                } else {
+                    advance();
+                    if (atEnd() || source.charAt(index) != delimiter) {
+                        return new Token(kind, value.toString(), position);
+                    }
+                    advance();
+                    value.append(delimiter);
+                }
+            }
+            throw error(position, kind == Kind.STRING ? "unterminated string literal" : "unterminated quoted name");
+        }
+
+        private void skipTrivia() {
+            while (!atEnd()) {
+                if (Character.isWhitespace(source.charAt(index))) {
+                    advance();
+                } else if (startsWith("--")) {
+                    while (!atEnd() && source.charAt(index) != '\r' && source.charAt(index) != '\n') {
+                        advance();
+                    }
+                } else if (startsWith("/*!{")) {
+                    throw error(position(), "executable comments are outside the supported ESQL profile");
+                } else if (startsWith("/*")) {
+                    skipBlockComment();
+                } else {
+                    return;
+                }
+            }
+        }
+
+        private void skipBlockComment() {
+            Position start = position();
+            advance();
+            advance();
+            while (!atEnd() && !startsWith("*/")) {
+                advance();
+            }
+            if (atEnd()) {
+                throw error(start, "unterminated block comment");
+            }
+            advance();
+            advance();
+        }
+
+        private Position position() {
+            return new Position(line, column);
+        }
+
+        private boolean startsWith(String text) {
+            return source.startsWith(text, index);
+        }
+
+        private boolean atEnd() {
+            return index == source.length();
+        }
+
+        private char advance() {
+            char character = source.charAt(index++);
+            if (character == '\r' || character == '\n') {
+                if (character == '\r' && !atEnd() && source.charAt(index) == '\n') {
+                    index++;
+                }
+                line++;
+                column = 1;
+            } else {
+                column++;
+            }
+            return character;
+        }
+
+        private static boolean wordStart(char character) {
+            return character >= 'A' && character <= 'Z'
+                    || character >= 'a' && character <= 'z'
+                    || character == '_';
+        }
+
+        private static boolean wordPart(char character) {
+            return wordStart(character) || character >= '0' && character <= '9';
+        }
+    }
+}

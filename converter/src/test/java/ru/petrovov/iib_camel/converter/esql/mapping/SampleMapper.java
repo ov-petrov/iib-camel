@@ -8,16 +8,10 @@ import org.mapstruct.ReportingPolicy;
 @Mapper(unmappedTargetPolicy = ReportingPolicy.ERROR)
 interface SampleMapper {
 
-    record Sample(String code, String mode, String label) {
-    }
-
-    record Card(String id, String color, String caption) {
-    }
-
     @Mapping(target = "id", source = "code")
     @Mapping(target = "color", source = "mode", qualifiedByName = "chooseColor")
     @Mapping(target = "caption", source = "label")
-    Card map(Sample sample);
+    SoapMappingContractTest.Card map(SoapMappingContractTest.Sample sample);
 
     @Named("chooseColor")
     default String chooseColor(String mode) {

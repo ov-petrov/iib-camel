@@ -1,0 +1,19 @@
+CREATE COMPUTE MODULE SyntheticSoapMapping
+    CREATE FUNCTION Main() RETURNS BOOLEAN
+    BEGIN
+        DECLARE soap NAMESPACE 'http://schemas.xmlsoap.org/soap/envelope/';
+        DECLARE src NAMESPACE 'urn:example:sample';
+        DECLARE dst NAMESPACE 'urn:example:card';
+        DECLARE sample REFERENCE TO InputRoot.XMLNSC.soap:Envelope.soap:Body.src:Sample;
+
+        SET OutputRoot.XMLNSC.dst:Card.dst:Id = sample.src:Code;
+        IF sample.src:Mode = 'DAY' THEN
+            SET OutputRoot.XMLNSC.dst:Card.dst:Color = 'gold';
+        ELSE
+            SET OutputRoot.XMLNSC.dst:Card.dst:Color = 'blue';
+        END IF;
+        SET OutputRoot.XMLNSC.dst:Card.dst:Caption = sample.src:Label;
+
+        RETURN TRUE;
+    END;
+END MODULE;
