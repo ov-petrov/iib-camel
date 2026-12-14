@@ -1,0 +1,23 @@
+{
+  "type": "record",
+  "name": "MqSoapEnvelope",
+  "namespace": "ru.petrovov.iib_camel.connect.mq",
+  "fields": [
+    { "name": "id", "type": "string" },
+    {
+      "name": "headers",
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "MqHeader",
+          "fields": [
+            { "name": "name", "type": "string" },
+            { "name": "value", "type": "string" }
+          ]
+        }
+      }
+    },
+    { "name": "payload", "type": "string" }
+  ]
+}

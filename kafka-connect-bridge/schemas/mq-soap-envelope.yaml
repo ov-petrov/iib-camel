@@ -1,0 +1,10 @@
+apiVersion: schemaregistry.jikkou.io/v1beta2
+kind: SchemaRegistrySubject
+metadata:
+  name: bridge.from.ibm-mq.avro-value
+  annotations:
+    schemaregistry.jikkou.io/normalize-schema: true
+spec:
+  schemaType: AVRO
+  schema:
+    $ref: schemas/mq-soap-envelope.avsc

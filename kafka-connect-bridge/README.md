@@ -41,18 +41,20 @@ offsets consumer group. Благодаря этому pod можно замен�
 
 ## Из чего состоит проект
 
-| Путь                          | Назначение                                                                                                                            |
-|-------------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
-| `Dockerfile`, `image/`        | Образ worker на `apache/kafka:4.2.2`. Скрипты скачивают версии плагинов, проверяют SHA-256 и размещают плагины в отдельных каталогах. |
-| `connectors/postgres/`        | Jikkou source и sink для JDBC, SQL-схема outbox/inbox.                                                                                |
-| `connectors/ibm-mq/`          | Jikkou source и sink IBM Event Streams для двух очередей IBM MQ.                                                                      |
-| `connectors/artemis/`         | Jikkou source и sink Apache Camel Kafka Connector для JMS поверх Artemis CORE.                                                        |
-| `optional/kafka/`             | Jikkou-конфигурация MirrorSourceConnector для второго Kafka-кластера. Включается отдельно.                                            |
-| `topics/routes.tpl`           | Шаблон Jikkou для шести прикладных топиков, по одной партиции на топик.                                                               |
-| `jikkou/`                     | Выделенный контекст CLI `bridge` и подключения к Kafka и Connect REST.                                                                |
-| `k8s/base/`                   | Namespace, Deployment, Service, NetworkPolicy и генерируемая из `worker.properties` и параметров ConfigMap.                           |
-| `k8s/overlays/k3s-single/`    | Профиль для лаборатории с одним worker и одним Kafka-брокером.                                                                        |
-| `k8s/credentials.env.example` | Образец переменных окружения для Secret.                                                                                              |
+| Путь                           | Назначение                                                                                                       |
+|--------------------------------|------------------------------------------------------------------------------------------------------------------|
+| `Dockerfile`, `image/`         | Образ worker на `apache/kafka:4.2.2` и скрипты для скачивания, проверки SHA-256 и установки плагинов.            |
+| `connector-artifacts/`         | Локальный кэш дистрибутивов и [опись JAR и архивов](connector-artifacts/README.md).                              |
+| `connectors/postgres/`         | Jikkou source и sink для JDBC, SQL-схема outbox/inbox.                                                           |
+| `connectors/ibm-mq/`           | Jikkou source и sink IBM Event Streams для двух очередей IBM MQ.                                                 |
+| `mq-avro-builder/`, `schemas/` | [Java-модуль](mq-avro-builder/README.md) для SOAP и полей MQMD, Avro-схема и Jikkou-манифест для её регистрации. |
+| `connectors/artemis/`          | Jikkou source и sink Apache Camel Kafka Connector для JMS поверх Artemis CORE.                                   |
+| `optional/kafka/`              | Jikkou-конфигурация MirrorSourceConnector для второго Kafka-кластера. Включается отдельно.                       |
+| `topics/routes.tpl`            | Шаблон Jikkou для шести прикладных топиков, по одной партиции на топик.                                          |
+| `jikkou/`                      | Единый контекст CLI `bridge` с подключениями к Kafka, Connect REST и Schema Registry.                            |
+| `k8s/base/`                    | Namespace, Deployment, Service, NetworkPolicy и генерируемая из `worker.properties` и параметров ConfigMap.      |
+| `k8s/overlays/k3s-single/`     | Профиль для лаборатории с одним worker и одним Kafka-брокером.                                                   |
+| `k8s/credentials.env.example`  | Образец переменных окружения для Secret.                                                                         |
 
 ## Настройки коннекторов
 
@@ -100,30 +102,60 @@ psql "$PG_ADMIN_DSN" -v ON_ERROR_STOP=1 -f connectors/postgres/schema.sql
 ## 2. Собрать и доставить образ
 
 ```sh
-docker build -f Dockerfile -t connect-bridge:1.0.0 ..
+sh image/download-connectors.sh
+docker build -f Dockerfile -t connect-bridge:1.1.0 ..
 ```
 
-Контекст сборки — родительский каталог. `Dockerfile.dockerignore` пропускает скрипты установки, корневые `LICENSE` и
-`NOTICE`. Для загрузки зависимостей требуется доступ к Confluent Hub, GitHub Releases и Maven Central. Для JDBC
-действуют условия Confluent Community
-License. [Документация JDBC](https://docs.confluent.io/kafka-connectors/jdbc/current/index.html)
+Скрипт проверяет SHA-256 файлов в `connector-artifacts/` по списку `image/connector-artifacts.lock` и скачивает
+только отсутствующие или повреждённые файлы. Ему нужны `curl`, `sha256sum` и, при заполнении кэша, доступ к Confluent
+Hub, GitHub Releases и Maven Central. Сохраните этот каталог между сборками или скопируйте его на другую машину
+вместе с исходниками. Git хранит опись и контрольные суммы. [Содержимое локального кэша](connector-artifacts/README.md)
 
-Если к репозиториям плагинов есть доступ с машины сборки, их можно скачать и проверить там, затем передать BuildKit
-готовый каталог. Скриптам нужны `curl`, `tar`, `unzip` и `sha256sum`.
+Контекст Docker-сборки — родительский каталог. `Dockerfile.dockerignore` включает кэш, исходники модуля, скрипты
+и корневые `LICENSE` и `NOTICE`. Установщик в Docker повторно сверяет SHA-256 и распаковывает плагины
+с отключённой сетью. Базовые образы Docker и зависимости Maven для компиляции и тестов нужны в локальных кэшах,
+если сборка выполняется без сети. Для JDBC действуют условия Confluent Community License.
+[Документация JDBC](https://docs.confluent.io/kafka-connectors/jdbc/current/index.html)
 
-```sh
-plugin_stage=$(mktemp -d)
-sh image/postgres/install.sh "$plugin_stage/plugins"
-sh image/jms/install.sh "$plugin_stage/plugins"
-docker build --build-context "plugins=$plugin_stage" -f Dockerfile -t connect-bridge:1.0.0 ..
+### Как builder попадает в образ
+
+В этом проекте Java-класс называется `SoapEnvelopeRecordBuilder`. Он наследует `BaseRecordBuilder` из IBM MQ Source.
+При сборке Docker кладёт оригинальный JAR IBM и JAR builder рядом, в один каталог плагина. Загрузчик этого плагина
+видит классы из обоих файлов.
+
+1. На этапе `plugins` скрипт `install-connectors.sh` копирует дистрибутив IBM Source из локального кэша в
+   `/plugins/kafka-connect-mq-source/`. Остальные коннекторы и AvroConverter получают свои каталоги в `/plugins/`.
+2. Этап `builder` берёт тот же JAR IBM. Скрипт `mq-avro-builder/build.sh` проверяет его SHA-256 и выполняет
+   `maven-install-plugin:install-file`. Так Maven может разрешить его по координатам из `pom.xml`. Зависимость
+   `provided` доступна при компиляции и тестах. Команда `mvn verify` выполняет тесты и собирает
+   `target/mq-avro-builder-1.0.0.jar` с классами модуля.
+3. Финальный этап копирует `/plugins/` в `/opt/connect/plugins/`, затем кладёт JAR builder рядом с JAR IBM Source.
+   В `worker.properties` задан `plugin.path=/opt/connect/plugins`. При запуске `ibm-mq-avro-source` свойство
+   `mq.record.builder` указывает IBM-коннектору имя класса `SoapEnvelopeRecordBuilder`.
+4. На каждом сообщении IBM MQ Source вызывает builder. Builder возвращает `Struct` со схемой Kafka Connect.
+   AvroConverter находит соответствующую схему в Schema Registry и сериализует значение для записи в Kafka.
+   Схема заранее регистрируется через Jikkou.
+
+```text
+/opt/connect/plugins/
+├── kafka-connect-mq-source/
+│   ├── kafka-connect-mq-source-3.1.0-jar-with-dependencies.jar
+│   └── mq-avro-builder-1.0.0.jar
+├── kafka-connect-mq-sink/
+├── confluentinc-kafka-connect-avro-converter-8.2.5/
+└── ...
 ```
+
+[Модуль builder](mq-avro-builder/README.md) · [Шаблон IBM MQ Avro Source](connectors/ibm-mq/source-avro.yaml.tpl)
+
+### Доставить собранный образ
 
 **Kubernetes с registry.** Присвойте образу тег своего registry, отправьте его туда и укажите это имя в
 `k8s/base/deployment.yaml` либо через `images` в своём Kustomize overlay. Образ должен соответствовать архитектуре
 узлов. Для закрытого registry настройте `imagePullSecrets` по правилам кластера.
 
 **Одноузловой K3s.** Можно обойтись локальным импортом. Выполните
-`docker save -o connect-bridge.tar connect-bridge:1.0.0`, перенесите архив на узел и выполните там
+`docker save -o connect-bridge.tar connect-bridge:1.1.0`, перенесите архив на узел и выполните там
 `sudo k3s ctr images import connect-bridge.tar`. На нескольких узлах образ должен быть доступен каждому узлу, где может
 запуститься worker. [Импорт образов в K3s](https://docs.k3s.io/add-ons/import-images)
 
@@ -162,15 +194,16 @@ namespace. REST позволяет управлять всеми коннект�
 
 ## 4. Применить ресурсы Jikkou
 
-Откройте второй терминал в каталоге проекта. `BRIDGE_KAFKA_BOOTSTRAP` — адрес Kafka **со стороны Jikkou**. Укажите
-доступный listener со всеми доступными клиенту advertised-адресами. Проброс порта Connect открывает только REST. Если
-Kafka использует внутренние имена, запускайте Jikkou на машине или в pod с доступом к Kafka. У pod Jikkou используйте
-URL `http://connect-worker.connect-bridge.svc:8083`.
+Откройте второй терминал в каталоге проекта. `jikkou/context.json` выбирает контекст `bridge`, а
+`jikkou/bridge.conf` хранит адреса всех трёх провайдеров. Укажите адреса, доступные **со стороны Jikkou**.
+Для Kafka это bootstrap listener и адреса брокеров из `advertised.listeners`. Для Connect из pod Jikkou
+подойдёт `http://connect-worker.connect-bridge.svc:8083`. Адрес Schema Registry нужен для команд со схемами.
 
 ```sh
 export JIKKOUCONFIG="$PWD/jikkou/context.json"
 export BRIDGE_CONNECT_URL=http://127.0.0.1:8083
 export BRIDGE_KAFKA_BOOTSTRAP=localhost:9092
+export BRIDGE_SCHEMA_REGISTRY_URL=http://localhost:8081
 jikkou config current-context
 curl -fsS "$BRIDGE_CONNECT_URL/health"
 curl -fsS "$BRIDGE_CONNECT_URL/connector-plugins" | jq -r '.[] | [.class, .version] | @tsv'
@@ -189,6 +222,7 @@ jikkou apply    -f topics/routes.tpl -v replicas=1 -v minIsr=1
 `connectors/ibm-mq` или `connectors/artemis`. Когда подготовлены все три системы, `-f connectors` применяет сразу шесть
 ресурсов. Один файл, например `-f connectors/postgres/source.yaml`, включает одно направление. Jikkou `validate`
 проверяет определения ресурсов. Подключение к брокеру или БД проверяют запущенные задачи.
+MQ Source с Avro включается отдельной командой с явным путём к шаблону.
 
 ```sh
 jikkou validate -f connectors/postgres
@@ -259,6 +293,65 @@ curl -fsS "$BRIDGE_CONNECT_URL/connectors/postgres-to-artemis/status" | jq .
 `bridge.from.postgres`, затем в `ARTEMIS_SINK_QUEUE` как `TextMessage`. Для IBM MQ → PostgreSQL аналогично укажите
 `bridge.from.ibm-mq` в `topics` отдельного JDBC sink. Сохраняйте различные входную и выходную очереди, если обе стороны
 подключены к одному брокеру.
+
+## IBM MQ → Kafka с Avro и полями MQMD
+
+Коннектор `ibm-mq-avro-source` читает JMS `TextMessage` и пишет в `bridge.from.ibm-mq.avro`. Он использует
+IBM MQ Source 3.1.0 с `SoapEnvelopeRecordBuilder`. Builder возвращает запись `MqSoapEnvelope` с тремя полями.
+[Jikkou-коннектор](connectors/ibm-mq/source-avro.yaml.tpl) · [Avro-схема](schemas/mq-soap-envelope.avsc)
+
+| Поле Avro | Тип                                                      | Источник                                                                                                                                                      |
+|-----------|----------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `id`      | `string`                                                 | `JMSMessageID` вместе с префиксом `ID:`, если его вернул JMS.                                                                                                 |
+| `headers` | Массив записей `MqHeader` со строковыми `name` и `value` | Четыре поля MQMD. `CorrelId` и `MsgId` сохраняются как 48 hex-символов, `ReplyToQ` — как имя без концевых пробелов, `CodedCharSetId` — как десятичная строка. |
+| `payload` | `string`                                                 | Полный исходный текст SOAP из `TextMessage.getText()`.                                                                                                        |
+
+`mq.message.mqmd.read` включает чтение MQMD. Корреляционный ID из 24 нулевых байтов и пустое имя очереди
+передаются как штатные значения MQ. Поле `CodedCharSetId` содержит CCSID из MQMD. При наличии MQRFH2 этот CCSID
+относится к данным, идущим сразу за MQMD, например к самому MQRFH2. Текст XML уже декодирован JMS-клиентом.
+Builder отклоняет сообщения другого JMS-типа и записи, где отсутствуют обязательные поля.
+[Поля IBM MQMD через JMS](https://www.ibm.com/docs/en/ibm-mq/9.3.x?topic=application-jms-message-object-properties)
+
+1. Создайте отдельную входную MQ-очередь, например `BRIDGE.AVRO.IN`, с теми же правами чтения для пользователя worker.
+   Укажите её в `MQ_AVRO_SOURCE_QUEUE` и задайте `MQ_SCHEMA_REGISTRY_URL` в Secret. Это адрес существующего Confluent
+   Schema Registry, доступный из pod. Примените Secret по шагу 3 и разверните worker на образе `connect-bridge:1.1.0`.
+   Если оба source читают одну MQ-очередь, они конкурируют за сообщения. Для параллельного получения текста и Avro
+   подавайте копии в две очереди. При переключении существующей очереди сначала остановите старый source.
+2. Выполните команды ниже из `kafka-connect-bridge` в том же Jikkou-контексте `bridge` из шага 4.
+   Для многоброкерного профиля уберите оба `-v` из команды создания топика. Адрес
+   `BRIDGE_SCHEMA_REGISTRY_URL` должен быть доступен машине с Jikkou. Jikkou нужны права на регистрацию схемы.
+   Worker нужен доступ на чтение и поиск схемы под subject `bridge.from.ibm-mq.avro-value`.
+
+```sh
+jikkou apply -f topics/mq-avro.tpl -v replicas=1 -v minIsr=1
+
+jikkou diff  -f schemas/mq-soap-envelope.yaml
+jikkou apply -f schemas/mq-soap-envelope.yaml
+
+jikkou diff  -f connectors/ibm-mq/source-avro.yaml.tpl
+jikkou apply -f connectors/ibm-mq/source-avro.yaml.tpl
+curl -fsS "$BRIDGE_CONNECT_URL/connectors/ibm-mq-avro-source/status" | jq .
+```
+
+AvroConverter использует стратегию имён `<topic>-value` и ищет точную схему. Автопубликация схем отключена.
+Версия схемы создаётся командой Jikkou. Если меняете контракт, обновляйте Avro-схему и соответствующую Connect-схему
+в Java, затем регистрируйте схему до выкладки коннектора. При ошибке поиска сначала проверьте URL, subject и схему.
+[Настройки AvroConverter](https://docs.confluent.io/connect/userguide.html)
+
+Когда задача перейдёт в `RUNNING`, отправьте тестовое JMS `TextMessage` с уникальным SOAP-телом и заданными полями
+MQMD. Прочитайте значение Avro-клиентом. Например, в чистом тестовом топике с CLI Confluent выполните:
+
+```sh
+kafka-avro-console-consumer --bootstrap-server "$BRIDGE_KAFKA_BOOTSTRAP" \
+  --topic bridge.from.ibm-mq.avro --from-beginning --max-messages 1 \
+  --property "schema.registry.url=$BRIDGE_SCHEMA_REGISTRY_URL"
+```
+
+Consumer покажет декодированную запись. Сверьте `id`, четыре элемента `headers` и полный текст `payload`.
+`id` содержит JMS ID с префиксом `ID:`. Элемент `headers` с именем `MsgId` содержит hex из байтов MQMD.
+Он помещается в существующую Avro-схему как дополнительный элемент массива `headers`. Для проверки с отдельной
+очередью см. [сквозной сценарий IBM MQ → Kafka Avro](IBM-MQ-AVRO-E2E.md).
+Для плановой остановки примените тот же шаблон с `-v state=STOPPED`.
 
 ## Репликация из второго Kafka-кластера
 
@@ -334,12 +427,15 @@ curl -fsS -X POST "$BRIDGE_CONNECT_URL/connectors/postgres-sink/restart?includeT
 
 ## Что проверено
 
-| Сценарий                     | Результат проверки                                                                                                                                                                                                            |
-|------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Jikkou 1.1.0                 | Валидация семи коннекторов и шести топиков. На временном брокере Jikkou создал все шесть топиков.                                                                                                                             |
-| PostgreSQL ↔ Kafka           | Проверены оба направления с PostgreSQL 18 и Connect 4.2.2. При повторном чтении того же Kafka offset sink обновил существующую строку inbox. При двух конкурентных вставках идентификаторы outbox сохранили порядок фиксации. |
-| Artemis ↔ Kafka              | Проверены оба направления с авторизацией на Artemis 2.53.0, включая кириллицу в теле `TextMessage`.                                                                                                                           |
-| PostgreSQL → Kafka → Artemis | Jikkou применил `postgres-source` и `postgres-to-artemis`. После вставки строки с Unicode в outbox из целевой очереди прочитано JMS-сообщение с тем же текстом.                                                               |
-| Kafka → Kafka                | Проверена передача ключа и UTF-8 значения между двумя Kafka-брокерами 4.2.2 через `upstream.bridge.export`.                                                                                                                   |
-| IBM MQ                       | Worker обнаружил классы source и sink. Имена и значения параметров примера проверены через Kafka Connect ConfigDef. Передача через реальный queue manager остаётся приёмочной проверкой на вашем стенде.                      |
-| Kubernetes / K3s             | Оба варианта манифестов отрендерены командой `kubectl kustomize`. Сверены число реплик, ссылки на ConfigMap, селекторы и параметры служебных топиков. Сквозные проверки выше выполнены в Docker.                              |
+| Сценарий                     | Результат проверки                                                                                                                                                                                                                                                                       |
+|------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Jikkou 1.1.0                 | Валидация семи коннекторов и шести топиков. На временном брокере Jikkou создал все шесть топиков.                                                                                                                                                                                        |
+| Единый профиль Jikkou        | Один `jikkou/context.json` использован для создания Avro-топика, регистрации схемы и применения коннектора в состоянии `STOPPED` на временном стенде.                                                                                                                                    |
+| Установка из кэша            | Повторный вызов скрипта использовал все шесть файлов. Этап Docker сверил SHA-256 и распаковал их с отключённой сетью. Отсутствующий или повреждённый файл приводит к ошибке.                                                                                                             |
+| PostgreSQL ↔ Kafka           | Проверены оба направления с PostgreSQL 18 и Connect 4.2.2. При повторном чтении того же Kafka offset sink обновил существующую строку inbox. При двух конкурентных вставках идентификаторы outbox сохранили порядок фиксации.                                                            |
+| Artemis ↔ Kafka              | Проверены оба направления с авторизацией на Artemis 2.53.0, включая кириллицу в теле `TextMessage`.                                                                                                                                                                                      |
+| PostgreSQL → Kafka → Artemis | Jikkou применил `postgres-source` и `postgres-to-artemis`. После вставки строки с Unicode в outbox из целевой очереди прочитано JMS-сообщение с тем же текстом.                                                                                                                          |
+| Kafka → Kafka                | Проверена передача ключа и UTF-8 значения между двумя Kafka-брокерами 4.2.2 через `upstream.bridge.export`.                                                                                                                                                                              |
+| IBM MQ                       | Worker обнаружил классы source и sink. Имена и значения параметров примера проверены через Kafka Connect ConfigDef. Передача через реальный queue manager остаётся приёмочной проверкой на вашем стенде.                                                                                 |
+| IBM MQ → Avro                | Пять тестов builder прошли. Синтетический `TextMessage` преобразован свежим builder, записан в Kafka через AvroConverter с заранее зарегистрированной схемой и прочитан обратно с совпадением четырёх заголовков MQMD и текста. Проверка реальной очереди вынесена в отдельный сценарий. |
+| Kubernetes / K3s             | Оба варианта манифестов отрендерены командой `kubectl kustomize`. Сверены число реплик, ссылки на ConfigMap, селекторы и параметры служебных топиков. Сквозные проверки выше выполнены в Docker.                                                                                         |

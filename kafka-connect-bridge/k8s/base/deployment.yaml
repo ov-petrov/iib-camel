@@ -21,7 +21,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: worker
-          image: connect-bridge:1.0.0
+          image: connect-bridge:1.1.0
           imagePullPolicy: IfNotPresent
           command: [ "/opt/kafka/bin/connect-distributed.sh" ]
           args: [ "/etc/connect/config/worker.properties" ]

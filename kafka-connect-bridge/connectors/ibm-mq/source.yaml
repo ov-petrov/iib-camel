@@ -20,4 +20,5 @@ spec:
     mq.password: ${env:MQ_PASSWORD}
     mq.user.authentication.mqcsp: "true"
     mq.message.body.jms: "true"
+    mq.message.mqmd.read: "true"
     mq.record.builder: com.ibm.eventstreams.connect.mqsource.builders.DefaultRecordBuilder

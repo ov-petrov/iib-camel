@@ -2,5 +2,14 @@
 !LICENSE
 !NOTICE
 !kafka-connect-bridge/
+!kafka-connect-bridge/connector-artifacts/
+!kafka-connect-bridge/connector-artifacts/*.jar
+!kafka-connect-bridge/connector-artifacts/*.zip
+!kafka-connect-bridge/connector-artifacts/*.tar.gz
 !kafka-connect-bridge/image/
 !kafka-connect-bridge/image/**
+!kafka-connect-bridge/mq-avro-builder/
+!kafka-connect-bridge/mq-avro-builder/build.sh
+!kafka-connect-bridge/mq-avro-builder/pom.xml
+!kafka-connect-bridge/mq-avro-builder/src/
+!kafka-connect-bridge/mq-avro-builder/src/**
