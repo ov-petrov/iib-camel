@@ -2,7 +2,9 @@ package ru.petrovov.iib_camel.converter.cli;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.concurrent.Callable;
 import javax.xml.namespace.QName;
 
@@ -10,6 +12,7 @@ import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Spec;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowProjection;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapStructBindingFile;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapStructCompiler;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlXsdMapStructCompiler;
@@ -45,6 +48,9 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
     @Option(names = "--output", required = true, description = "Корень каталога для Java-исходников.")
     Path output;
 
+    @Option(names = "--split-flow", description = "Отделить XML-маппинг от поведения Compute и записать flow-report.md.")
+    boolean splitFlow;
+
     @Spec
     CommandSpec spec;
 
@@ -55,7 +61,7 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
             var esql = Files.readString(input);
             if (bindingsFile != null) {
                 if (sourceXsd != null || targetXsd != null || sourceRoot != null
-                        || targetRoot != null || packageName != null || mapperName != null) {
+                        || targetRoot != null || packageName != null || mapperName != null || splitFlow) {
                     throw new IllegalArgumentException("--bindings cannot be used with XSD mode options");
                 }
                 command.getOut().println(generateFromBindings(esql));
@@ -63,15 +69,62 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
                 if (sourceXsd == null || targetXsd == null) {
                     throw new IllegalArgumentException("Specify --bindings or both --source-xsd and --target-xsd");
                 }
-                EsqlXsdMapStructCompiler.generate(esql, sourceXsd, targetXsd, root(sourceRoot), root(targetRoot),
-                        packageName == null ? "esql.generated" : packageName,
-                        mapperName == null ? "EsqlMapper" : mapperName, output, command.getErr());
+                if (splitFlow) {
+                    return generateSplitFlow(esql);
+                }
+                generateFromSchemas(esql, output, false);
                 command.getOut().println(output);
             }
             return 0;
         } catch (Exception e) {
             command.getErr().println("ESQL → MapStruct: " + e.getMessage());
             return 2;
+        }
+    }
+
+    private void generateFromSchemas(String esql, Path destination, boolean payloadMode) throws Exception {
+        EsqlXsdMapStructCompiler.generate(esql, sourceXsd, targetXsd, root(sourceRoot), root(targetRoot),
+                packageName == null ? "esql.generated" : packageName,
+                mapperName == null ? "EsqlMapper" : mapperName, destination, spec.commandLine().getErr(), payloadMode);
+    }
+
+    private int generateSplitFlow(String esql) throws Exception {
+        var target = output.toAbsolutePath().normalize();
+        if (target.getParent() == null || Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("Output directory must not already exist: " + output);
+        }
+        var projection = EsqlFlowProjection.project(esql);
+        var parent = Files.createDirectories(target.getParent());
+        var staging = Files.createTempDirectory(parent, ".esql-split-");
+        try {
+            var bundle = staging.resolve("result");
+            String failure = null;
+            if (projection.payload() == null) {
+                failure = "Нельзя выделить один XML-маппинг. Смотрите позиции UNSAFE в отчёте.";
+            } else {
+                try {
+                    generateFromSchemas(projection.payload(), bundle, true);
+                } catch (IllegalArgumentException e) {
+                    failure = e.getMessage() == null ? "Ошибка анализа XML-маппинга" : e.getMessage();
+                }
+            }
+            if (failure != null) {
+                Files.createDirectory(bundle);
+            }
+            Files.writeString(bundle.resolve("flow-report.md"), EsqlFlowReport.render(projection.events(), failure));
+            Files.move(bundle, target);
+            spec.commandLine().getOut().println(output);
+            if (failure != null) {
+                spec.commandLine().getErr().println("ESQL → MapStruct: " + failure);
+                return 2;
+            }
+            return 0;
+        } finally {
+            try (var paths = Files.walk(staging)) {
+                for (var entry : paths.sorted(Comparator.reverseOrder()).toList()) {
+                    Files.delete(entry);
+                }
+            }
         }
     }
 

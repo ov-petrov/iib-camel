@@ -24,7 +24,7 @@ artifacts. The applications that run integrations are built separately.
 | --- | --- |
 | `analyze` | Creates diagrams and reports from `.msgflow`, `.subflow`, and `.esql`. Use `--inventory` to map queues, topics, and relationships. |
 | `convert` | Generates Camel XML, Java handlers for supported constructs, and a report that flags limitations. |
-| `esql-mapstruct` | Takes ESQL and two XSDs, then generates input and output JAXB DTOs and a `@Mapper` source file. Existing DTOs and explicit bindings are also supported. |
+| `esql-mapstruct` | Takes ESQL and two XSDs, then generates input and output JAXB DTOs and a `@Mapper` source file. Use `--split-flow` to report routing, headers, and calls separately in `flow-report.md`. |
 
 This is a migration tool, not a replacement for IIB/ACE. It supports a
 [bounded ESQL/XMLNSC profile](docs/esql-mapstruct-profile.ru.md). The runtime does not load generated

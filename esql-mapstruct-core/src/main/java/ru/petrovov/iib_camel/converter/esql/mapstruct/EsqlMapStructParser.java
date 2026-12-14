@@ -10,6 +10,8 @@ import java.util.regex.Pattern;
 
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
@@ -33,7 +35,11 @@ public final class EsqlMapStructParser {
     }
 
     public static Program parse(String source) {
-        return new Parser(Objects.requireNonNull(source, "source")).parse();
+        return parse(source, false);
+    }
+
+    public static Program parse(String source, boolean payloadMode) {
+        return new Parser(Objects.requireNonNull(source, "source"), payloadMode).parse();
     }
 
     private static IllegalArgumentException error(Position position, String reason) {
@@ -42,7 +48,7 @@ public final class EsqlMapStructParser {
     }
 
     private enum Kind {
-        WORD, QUOTED_NAME, STRING, DOT, COLON, EQUAL, LPAREN, RPAREN, SEMICOLON, EOF
+        WORD, QUOTED_NAME, STRING, DOT, COLON, EQUAL, LPAREN, RPAREN, COMMA, SEMICOLON, EOF
     }
 
     private record Token(Kind kind, String text, Position position) {
@@ -55,12 +61,14 @@ public final class EsqlMapStructParser {
     private static final class Parser {
 
         private final Lexer lexer;
+        private final boolean payloadMode;
         private final Map<String, String> namespaces = new HashMap<>();
         private final Map<String, Path> aliases = new HashMap<>();
         private Token current;
 
-        Parser(String source) {
+        Parser(String source, boolean payloadMode) {
             lexer = new Lexer(source);
+            this.payloadMode = payloadMode;
             current = lexer.next();
         }
 
@@ -88,7 +96,9 @@ public final class EsqlMapStructParser {
             }
             List<Statement> statements = statements(0, true);
             expect("RETURN");
-            expect("TRUE");
+            if (!payloadMode || !accept("FALSE")) {
+                expect("TRUE");
+            }
             expect(Kind.SEMICOLON, "';'");
             expect("END");
             expect(Kind.SEMICOLON, "';'");
@@ -103,7 +113,8 @@ public final class EsqlMapStructParser {
             expect("DECLARE");
             Token name = variableName();
             if (namespaces.containsKey(name.text()) || aliases.containsKey(name.text())
-                    || name.is("InputRoot") || name.is("OutputRoot")) {
+                    || name.is("InputRoot") || name.is("OutputRoot")
+                    || (payloadMode && (name.is("Environment") || name.is("COALESCE")))) {
                 throw error(name.position(), "duplicate or reserved declaration name '" + name.text() + "'");
             }
             if (accept("NAMESPACE")) {
@@ -114,7 +125,7 @@ public final class EsqlMapStructParser {
                 expect("TO");
                 Position position = current.position();
                 Path path = path();
-                if (path.root() != Root.INPUT) {
+                if (path.root() != Root.INPUT && !payloadMode) {
                     throw error(position, "only input XMLNSC paths may be aliased");
                 }
                 expect(Kind.SEMICOLON, "';'");
@@ -133,6 +144,8 @@ public final class EsqlMapStructParser {
                     result.add(assignment());
                 } else if (current.is("IF")) {
                     result.add(branch(depth));
+                } else if (topLevel && payloadMode && current.is("DECLARE")) {
+                    declaration(true);
                 } else {
                     throw error(current.position(), "expected SET or IF, found " + describe(current));
                 }
@@ -174,9 +187,32 @@ public final class EsqlMapStructParser {
             if (current.kind() == Kind.STRING) {
                 return new Text(consume().text());
             }
+            if (payloadMode && current.is("COALESCE")) {
+                consume();
+                expect(Kind.LPAREN, "'('");
+                Value primary = scalarRead();
+                expect(Kind.COMMA, "','");
+                Text fallback = new Text(expect(Kind.STRING, "a string literal fallback").text());
+                expect(Kind.RPAREN, "')'");
+                return new Coalesce(primary, fallback);
+            }
+            return scalarRead();
+        }
+
+        private Value scalarRead() {
+            if (payloadMode && current.is("Environment")) {
+                consume();
+                var key = new ArrayList<String>();
+                do {
+                    expect(Kind.DOT, "'.' and an Environment field");
+                    Token name = expect(Kind.WORD, "a fixed Environment field name");
+                    key.add(name.text());
+                } while (current.kind() == Kind.DOT);
+                return new EnvironmentRead(String.join(".", key));
+            }
             Position position = current.position();
             Path path = path();
-            if (path.root() != Root.INPUT) {
+            if (path.root() != Root.INPUT && !payloadMode) {
                 throw error(position, "only InputRoot.XMLNSC paths may be read");
             }
             return new Read(path);
@@ -306,6 +342,7 @@ public final class EsqlMapStructParser {
                 case '=' -> new Token(Kind.EQUAL, "=", position);
                 case '(' -> new Token(Kind.LPAREN, "(", position);
                 case ')' -> new Token(Kind.RPAREN, ")", position);
+                case ',' -> new Token(Kind.COMMA, ",", position);
                 case ';' -> new Token(Kind.SEMICOLON, ";", position);
                 case '\'' -> delimited(Kind.STRING, character, position);
                 case '"' -> delimited(Kind.QUOTED_NAME, character, position);

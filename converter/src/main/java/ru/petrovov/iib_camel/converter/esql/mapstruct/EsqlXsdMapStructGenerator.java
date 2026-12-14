@@ -2,6 +2,7 @@ package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,8 @@ import javax.lang.model.SourceVersion;
 
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
@@ -42,6 +45,7 @@ public final class EsqlXsdMapStructGenerator {
         private final Map<String, Container> children = new LinkedHashMap<>();
         private final Map<String, Leaf> leaves = new LinkedHashMap<>();
         private final Step step;
+        private boolean tracksPresence;
 
         private Container(String javaType, int index, Step step) {
             this.javaType = javaType;
@@ -49,10 +53,13 @@ public final class EsqlXsdMapStructGenerator {
             this.step = step;
         }
 
-        private List<Integer> descendants() {
-            var result = new ArrayList<Integer>();
-            leaves.values().forEach(leaf -> result.add(leaf.index()));
-            children.values().forEach(child -> result.addAll(child.descendants()));
+        private List<String> presenceChecks() {
+            var result = new ArrayList<String>();
+            if (tracksPresence) {
+                result.add("state.present" + index);
+            }
+            leaves.values().forEach(leaf -> result.add("state.value" + leaf.index() + " != null"));
+            children.values().forEach(child -> result.addAll(child.presenceChecks()));
             return result;
         }
     }
@@ -63,10 +70,14 @@ public final class EsqlXsdMapStructGenerator {
     private final StringBuilder source = new StringBuilder();
     private final Container output;
     private final String stateType;
+    private final Map<Path, List<Container>> containers = new LinkedHashMap<>();
+    private final Map<Assign, XsdSubtreeCopy> copies;
     private int containerIndex = 1;
 
     private EsqlXsdMapStructGenerator(String mapperName, String outputType,
-                                      Map<Path, Field> inputBindings, Map<Path, Field> outputBindings) {
+                                      Map<Path, Field> inputBindings, Map<Path, Field> outputBindings,
+                                      Map<Assign, XsdSubtreeCopy> copies) {
+        this.copies = copies;
         stateType = mapperName + "State";
         output = new Container(outputType, 0, null);
 
@@ -76,13 +87,19 @@ public final class EsqlXsdMapStructGenerator {
         }
         for (var entry : ordered(outputBindings, Root.OUTPUT)) {
             int index = writes.size();
-            addOutput(entry.getValue(), index);
+            containers.put(entry.getKey(), addOutput(entry.getValue(), index));
             writes.put(entry.getKey(), index);
         }
     }
 
     public static String generate(Program program, String packageName, String mapperName, String inputType,
                                   String outputType, Map<Path, Field> input, Map<Path, Field> output) {
+        return generate(program, packageName, mapperName, inputType, outputType, input, output, Map.of(), false);
+    }
+
+    static String generate(Program program, String packageName, String mapperName, String inputType,
+                           String outputType, Map<Path, Field> input, Map<Path, Field> output,
+                           Map<Assign, XsdSubtreeCopy> copies, boolean environment) {
         if (packageName == null || !SourceVersion.isName(packageName)) {
             throw new IllegalArgumentException("Invalid package name: " + packageName);
         }
@@ -92,8 +109,8 @@ public final class EsqlXsdMapStructGenerator {
         }
         requireType(inputType);
         requireType(outputType);
-        return new EsqlXsdMapStructGenerator(mapperName, outputType, input, output)
-                .render(program, packageName, mapperName, inputType);
+        return new EsqlXsdMapStructGenerator(mapperName, outputType, input, output, copies)
+                .render(program, packageName, mapperName, inputType, environment);
     }
 
     private static List<Map.Entry<Path, Field>> ordered(Map<Path, Field> bindings, Root expected) {
@@ -155,7 +172,8 @@ public final class EsqlXsdMapStructGenerator {
         }
     }
 
-    private void addOutput(Field field, int leafIndex) {
+    private List<Container> addOutput(Field field, int leafIndex) {
+        var path = new ArrayList<Container>();
         var container = output;
         for (int i = 0; i < field.steps().size(); i++) {
             var step = field.steps().get(i);
@@ -179,7 +197,11 @@ public final class EsqlXsdMapStructGenerator {
                 }
                 container = child;
             }
+            if (child != null) {
+                path.add(child);
+            }
         }
+        return path;
     }
 
     private static String property(String setter) {
@@ -191,12 +213,14 @@ public final class EsqlXsdMapStructGenerator {
         return Character.toLowerCase(suffix.charAt(0)) + suffix.substring(1);
     }
 
-    private String render(Program program, String packageName, String mapperName, String inputType) {
+    private String render(Program program, String packageName, String mapperName, String inputType, boolean environment) {
         source.append("package ").append(packageName).append(";\n\n")
                 .append("@org.mapstruct.Mapper\n")
                 .append("public abstract class ").append(mapperName).append(" {\n\n")
                 .append("    public final ").append(output.javaType).append(" map(")
-                .append(inputType).append(" input) {\n")
+                .append(inputType).append(" input")
+                .append(environment ? ", java.util.Map<java.lang.String, java.lang.String> environment" : "")
+                .append(") {\n")
                 .append("        java.util.Objects.requireNonNull(input, \"input\");\n")
                 .append("        var state = new ").append(stateType).append("();\n");
 
@@ -215,6 +239,10 @@ public final class EsqlXsdMapStructGenerator {
         for (int i = 0; i < writes.size(); i++) {
             source.append("        public java.lang.String value").append(i).append(";\n");
         }
+        containers.values().stream().flatMap(List::stream).distinct()
+                .filter(container -> container.tracksPresence)
+                .forEach(container -> source.append("        private boolean present")
+                        .append(container.index).append(";\n"));
         return source.append("    }\n}\n").toString();
     }
 
@@ -247,9 +275,7 @@ public final class EsqlXsdMapStructGenerator {
             source.append("        apply").append(container.index).append("(state, target);\n");
         }
         for (var child : container.children.values()) {
-            var nonNull = child.descendants().stream()
-                    .map(index -> "state.value" + index + " != null")
-                    .toList();
+            var nonNull = child.presenceChecks();
             source.append("        if (").append(String.join(" || ", nonNull)).append(") {\n")
                     .append("            target.").append(child.step.setter()).append("(create")
                     .append(child.index).append("(state));\n")
@@ -276,9 +302,14 @@ public final class EsqlXsdMapStructGenerator {
         for (Statement statement : statements) {
             var position = statement.position();
             switch (statement) {
-                case Assign assign -> source.append(indent)
-                        .append(output(assign.target(), position)).append(" = ")
-                        .append(expression(assign.value(), position)).append(";\n");
+                case Assign assign -> {
+                    var copy = copies.get(assign);
+                    if (copy == null) {
+                        scalar(assign, indent);
+                    } else {
+                        subtree(copy, indent);
+                    }
+                }
                 case Branch branch -> {
                     source.append(indent).append("if (sqlEquals(")
                             .append(expression(branch.left(), position)).append(", ")
@@ -294,9 +325,49 @@ public final class EsqlXsdMapStructGenerator {
         }
     }
 
+    private void scalar(Assign assign, String indent) {
+        source.append(indent).append(output(assign.target(), assign.position())).append(" = ")
+                .append(expression(assign.value(), assign.position())).append(";\n");
+    }
+
+    private void subtree(XsdSubtreeCopy copy, String indent) {
+        var visited = new HashSet<Container>();
+        for (var field : copy.fields()) {
+            var chain = containers.get(field.target());
+            var path = ((Read) field.value()).path();
+            var steps = inputs.get(bound(reads, path, field.position())).steps();
+            for (int depth = Math.max(1, copy.outputDepth()); depth <= chain.size(); depth++) {
+                var node = chain.get(depth - 1);
+                if (visited.add(node)) {
+                    node.tracksPresence = true;
+                    int inputDepth = depth - copy.outputDepth() + copy.inputDepth();
+                    source.append(indent).append("state.present").append(node.index).append(" = ")
+                            .append(presence(steps, inputDepth)).append(";\n");
+                }
+            }
+            scalar(field, indent);
+        }
+    }
+
+    private static String presence(List<Step> steps, int depth) {
+        if (depth == 0) {
+            return "true";
+        }
+        var checks = new ArrayList<String>();
+        var expression = new StringBuilder("input");
+        for (int i = 0; i < depth; i++) {
+            expression.append('.').append(steps.get(i).getter()).append("()");
+            checks.add(expression + " != null");
+        }
+        return String.join(" && ", checks);
+    }
+
     private String expression(Value value, Position position) {
         return switch (value) {
             case Text text -> literal(text.value());
+            case EnvironmentRead read -> "environment.get(" + literal(read.key()) + ")";
+            case Coalesce coalesce -> "java.util.Objects.requireNonNullElse("
+                    + expression(coalesce.primary(), position) + ", " + literal(coalesce.fallback().value()) + ")";
             case Read read -> read.path().root() == Root.OUTPUT
                     ? output(read.path(), position)
                     : "read" + bound(reads, read.path(), position) + "(input)";

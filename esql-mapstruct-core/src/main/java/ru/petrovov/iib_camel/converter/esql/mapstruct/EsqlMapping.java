@@ -45,12 +45,18 @@ public final class EsqlMapping {
         }
     }
 
-    public sealed interface Value permits Text, Read {
+    public sealed interface Value permits Text, Read, EnvironmentRead, Coalesce {
     }
 
     public record Text(String value) implements Value {
     }
 
     public record Read(Path path) implements Value {
+    }
+
+    public record EnvironmentRead(String key) implements Value {
+    }
+
+    public record Coalesce(Value primary, Text fallback) implements Value {
     }
 }

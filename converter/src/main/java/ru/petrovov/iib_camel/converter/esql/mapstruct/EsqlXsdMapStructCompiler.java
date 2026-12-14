@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -17,6 +18,8 @@ import javax.xml.namespace.QName;
 
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
@@ -38,11 +41,18 @@ public final class EsqlXsdMapStructCompiler {
     public static void generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
                                 QName targetRoot, String packageName, String mapperName, Path destination,
                                 PrintWriter diagnostics) throws Exception {
+        generate(esql, sourceSchema, targetSchema, sourceRoot, targetRoot, packageName, mapperName, destination,
+                diagnostics, false);
+    }
+
+    public static void generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
+                                QName targetRoot, String packageName, String mapperName, Path destination,
+                                PrintWriter diagnostics, boolean payloadMode) throws Exception {
         if (!SourceVersion.isName(packageName) || !SourceVersion.isIdentifier(mapperName)
                 || SourceVersion.isKeyword(mapperName) || RESTRICTED_IDENTIFIERS.contains(mapperName)) {
             throw new IllegalArgumentException("Invalid package or mapper name");
         }
-        var program = EsqlMapStructParser.parse(esql);
+        var program = EsqlMapStructParser.parse(esql, payloadMode);
         var target = destination.toAbsolutePath().normalize();
         if (target.getParent() == null || Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("Output directory must not already exist: " + destination);
@@ -55,12 +65,13 @@ public final class EsqlXsdMapStructCompiler {
             var source = XsdDtoModel.generate(sourceSchema, sourceRoot, packageName + ".source", sourceDto, diagnostics);
             var result = XsdDtoModel.generate(targetSchema, targetRoot, packageName + ".target", targetDto, diagnostics);
 
-            var resolver = new BindingsResolver(source, result);
+            var resolver = new BindingsResolver(source, result, payloadMode);
             var assigned = new HashSet<List<QName>>();
             resolver.check(program.statements(), assigned, Set.of());
             resolver.checkRequired(assigned);
             var generated = EsqlXsdMapStructGenerator.generate(program, packageName, mapperName,
-                    source.javaType(), result.javaType(), resolver.inputs, resolver.outputs);
+                    source.javaType(), result.javaType(), resolver.inputs, resolver.outputs,
+                    resolver.copies, !resolver.environmentKeys.isEmpty());
 
             var bundle = Files.createDirectory(staging.resolve("bundle"));
             copySources(sourceDto, bundle);
@@ -68,19 +79,26 @@ public final class EsqlXsdMapStructCompiler {
             var mapperDirectory = Files.createDirectories(bundle.resolve(packageName.replace('.', '/')));
             Files.writeString(mapperDirectory.resolve(mapperName + ".java"), generated,
                     java.nio.file.StandardOpenOption.CREATE_NEW);
-            Files.writeString(bundle.resolve("mapping.properties"), metadata(source, result, packageName, mapperName));
+            Files.writeString(bundle.resolve("mapping.properties"),
+                    metadata(source, result, packageName, mapperName, resolver.environmentKeys));
             Files.move(bundle, target);
         } finally {
             deleteTree(staging);
         }
     }
 
-    private static String metadata(Model source, Model target, String packageName, String mapperName) {
+    private static String metadata(Model source, Model target, String packageName, String mapperName,
+                                   Set<String> environmentKeys) {
+        var parameters = new StringBuilder();
+        int index = 0;
+        for (String key : environmentKeys) {
+            parameters.append("environment.").append(index++).append('=').append(escapeProperty(key)).append('\n');
+        }
         return "inputType=" + escapeProperty(source.javaType()) + "\n"
                 + "outputType=" + escapeProperty(target.javaType()) + "\n"
                 + "mapper=" + escapeProperty(packageName + "." + mapperName) + "\n"
                 + "sourceRoot=" + escapeProperty(source.root().toString()) + "\n"
-                + "targetRoot=" + escapeProperty(target.root().toString()) + "\n";
+                + "targetRoot=" + escapeProperty(target.root().toString()) + "\n" + parameters;
     }
 
     private static String escapeProperty(String value) {
@@ -125,11 +143,15 @@ public final class EsqlXsdMapStructCompiler {
 
         private final Model source;
         private final Model target;
+        private final boolean payloadMode;
+        private final Set<String> environmentKeys = new LinkedHashSet<>();
+        private final Map<Assign, XsdSubtreeCopy> copies = new HashMap<>();
         private final Map<EsqlMapping.Path, EsqlXsdMapStructGenerator.Field> inputs = new HashMap<>();
         private final Map<EsqlMapping.Path, EsqlXsdMapStructGenerator.Field> outputs = new HashMap<>();
         private final Map<List<QName>, Position> writes = new HashMap<>();
 
-        BindingsResolver(Model source, Model target) {
+        BindingsResolver(Model source, Model target, boolean payloadMode) {
+            this.payloadMode = payloadMode;
             this.source = source;
             this.target = target;
         }
@@ -138,16 +160,15 @@ public final class EsqlXsdMapStructCompiler {
                    Set<EsqlMapping.Path> knownInputValues) {
             for (var statement : statements) {
                 if (statement instanceof Assign assign) {
-                    var path = resolve(assign.target(), assign.position());
-                    writes.put(path, assign.position());
-                    if (read(assign.value(), assign.position(), knownInputValues)) {
-                        assigned.add(path);
+                    if (payloadMode && assign.value() instanceof Read read && read.path().root() == Root.INPUT
+                            && !target.fields().containsKey(names(assign.target()))) {
+                        copySubtree(assign, read.path(), assigned, knownInputValues);
                     } else {
-                        assigned.remove(path);
+                        checkScalar(assign, assigned, knownInputValues);
                     }
                 } else if (statement instanceof Branch branch) {
-                    read(branch.left(), branch.position(), knownInputValues);
-                    read(branch.right(), branch.position(), knownInputValues);
+                    read(branch.left(), branch.position(), knownInputValues, assigned);
+                    read(branch.right(), branch.position(), knownInputValues, assigned);
                     var whenTrue = new HashSet<>(assigned);
                     var whenFalse = new HashSet<>(assigned);
                     var thenValues = new HashSet<>(knownInputValues);
@@ -158,6 +179,41 @@ public final class EsqlXsdMapStructCompiler {
                     whenTrue.retainAll(whenFalse);
                     assigned.clear();
                     assigned.addAll(whenTrue);
+                }
+            }
+        }
+
+        private void checkScalar(Assign assign, Set<List<QName>> assigned, Set<EsqlMapping.Path> knownInputValues) {
+            var path = resolve(assign.target(), assign.position());
+            boolean present = read(assign.value(), assign.position(), knownInputValues, assigned);
+            writes.put(path, assign.position());
+            if (present) {
+                assigned.add(path);
+            } else {
+                assigned.remove(path);
+            }
+        }
+
+        private void copySubtree(Assign assign, EsqlMapping.Path input, Set<List<QName>> assigned,
+                                 Set<EsqlMapping.Path> knownInputValues) {
+            var from = names(input);
+            var to = names(assign.target());
+            var copy = XsdSubtreeCopy.bind(assign, input, source, from, target, to);
+            copies.put(assign, copy);
+            assigned.removeIf(path -> startsWith(path, to));
+            for (var field : copy.fields()) {
+                checkScalar(field, assigned, knownInputValues);
+                var binding = inputs.get(((Read) field.value()).path());
+                var path = names(field.target());
+                for (int depth = copy.outputDepth(); depth < path.size() - 1; depth++) {
+                    int inputDepth = depth - copy.outputDepth() + copy.inputDepth();
+                    boolean present = binding.steps().subList(0, inputDepth).stream()
+                            .allMatch(EsqlXsdMapStructGenerator.Step::required);
+                    if (present) {
+                        assigned.add(path.subList(0, depth + 1));
+                    } else if (depth == 0) {
+                        throw error(assign.position(), "Cannot copy an optional subtree onto the document root");
+                    }
                 }
             }
         }
@@ -190,34 +246,51 @@ public final class EsqlXsdMapStructCompiler {
             return path.size() >= prefix.size() && path.subList(0, prefix.size()).equals(prefix);
         }
 
-        private boolean read(Value value, Position position, Set<EsqlMapping.Path> knownInputValues) {
+        private boolean read(Value value, Position position, Set<EsqlMapping.Path> knownInputValues,
+                             Set<List<QName>> assigned) {
             if (value instanceof Text) {
                 return true;
             }
-            var path = ((Read) value).path();
-            if (path.root() != Root.INPUT) {
-                throw error(position, "Only input paths may be read in XSD mode");
+            if (value instanceof EnvironmentRead read) {
+                environmentKeys.add(read.key());
+                return false;
             }
-            resolve(path, position);
+            if (value instanceof Coalesce coalesce) {
+                read(coalesce.primary(), position, knownInputValues, assigned);
+                return true;
+            }
+            var path = ((Read) value).path();
+            var names = resolve(path, position);
+            if (path.root() == Root.OUTPUT) {
+                if (!payloadMode || !writes.containsKey(names)) {
+                    throw error(position, "Output read requires a previous payload write: " + names);
+                }
+                return assigned.contains(names);
+            }
             return inputs.get(path).required() || knownInputValues.contains(path);
         }
 
         private static void addRead(Value value, Set<EsqlMapping.Path> paths) {
-            if (value instanceof Read read) {
+            if (value instanceof Read read && read.path().root() == Root.INPUT) {
                 paths.add(read.path());
             }
+        }
+
+        private List<QName> names(EsqlMapping.Path path) {
+            var qnames = new ArrayList<QName>();
+            for (var segment : path.segments()) {
+                qnames.add(new QName(segment.namespace(), segment.name()));
+            }
+            if (path.root() == Root.INPUT && isSoapPayloadPath(qnames, source.root())) {
+                qnames.subList(0, 2).clear();
+            }
+            return List.copyOf(qnames);
         }
 
         private List<QName> resolve(EsqlMapping.Path path, Position position) {
             boolean input = path.root() == Root.INPUT;
             var model = input ? source : target;
-            var qnames = new ArrayList<QName>();
-            for (var segment : path.segments()) {
-                qnames.add(new QName(segment.namespace(), segment.name()));
-            }
-            if (input && isSoapPayloadPath(qnames, model.root())) {
-                qnames.subList(0, 2).clear();
-            }
+            var qnames = names(path);
             var field = model.fields().get(qnames);
             if (field == null) {
                 throw error(position, "Unbound " + path.root() + " XSD path: " + qnames);

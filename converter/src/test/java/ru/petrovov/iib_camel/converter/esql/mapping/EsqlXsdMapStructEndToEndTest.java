@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 import javax.tools.DiagnosticCollector;
 import javax.tools.JavaFileObject;
@@ -45,8 +46,39 @@ import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.ch
 import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.fixture;
 import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.fixtureText;
 import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.matches;
+import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.parseXml;
 
 class EsqlXsdMapStructEndToEndTest {
+
+    private static final String FLOW = """
+            BROKER SCHEMA example.palette
+            CREATE COMPUTE MODULE PaletteRouting
+                CREATE FUNCTION Main() RETURNS BOOLEAN
+                BEGIN
+                    DECLARE dst NAMESPACE 'urn:example:index';
+                    SET OutputRoot.MQMD.Priority = 3;
+                    CALL InspectSwatch();
+                    IF EXISTS(InputRoot.SOAP.Body.Fault[]) THEN
+                        IF InputRoot.SOAP.Body.Fault.faultcode = 'Server' THEN
+                            PROPAGATE TO TERMINAL 'out2';
+                        ELSE
+                            PROPAGATE TO TERMINAL 'out3';
+                        END IF;
+                    END IF;
+                    IF InputRoot.XMLNSC.Swatch.Details.Identifier = 'C7' THEN
+                        SET OutputRoot.XMLNSC.dst:Index.dst:Meta.dst:Kind = 'featured';
+                    ELSE
+                        SET OutputRoot.XMLNSC.dst:Index.dst:Meta.dst:Kind = 'swatch';
+                    END IF;
+                    SET OutputRoot.XMLNSC.dst:Index.dst:Meta.dst:Key = InputRoot.XMLNSC.Swatch.Details.Identifier;
+                    SET OutputRoot.XMLNSC.dst:Index.dst:Title = InputRoot.XMLNSC.Swatch.Title;
+                    RETURN TRUE;
+                END;
+                CREATE PROCEDURE InspectSwatch() BEGIN
+                    SET Environment.Inspected = TRUE;
+                END;
+            END MODULE;
+            """;
 
     @TempDir
     Path temporary;
@@ -149,11 +181,189 @@ class EsqlXsdMapStructEndToEndTest {
         assertGeneratedMapping(generation, "plain", false, "featured");
     }
 
+    @Test
+    void separatesNestedExitsAndHeaderOperationsWithoutChangingEitherMappingBranch() throws Exception {
+        var generation = stage("plain");
+        Files.writeString(generation.esql(), FLOW.replace("\n", "\r\n"));
+
+        var strict = generate(generation);
+        assertEquals(2, strict.exitCode(), strict.diagnostics());
+        assertFalse(Files.exists(generation.output()));
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var report = Files.readString(generation.output().resolve("flow-report.md"));
+        assertTrue(report.contains("OutputRoot.MQMD.Priority"), report);
+        assertTrue(report.contains("CALL InspectSwatch()"), report);
+        assertTrue(report.contains("RETURN TRUE"), report);
+        assertTrue(report.contains("RETURN · 22:9"), report);
+        assertTrue(report.contains("Неявный выход через терминал `out`"), report);
+        assertTrue(report.contains("ROUTINE · 24:5"), report);
+        var server = report.indexOf("10:17");
+        var other = report.indexOf("12:17");
+        assertTrue(server >= 0 && other > server, report);
+        var firstExit = report.substring(server, other);
+        var secondExit = report.substring(other);
+        assertTrue(firstExit.contains("PROPAGATE TO TERMINAL 'out2'"), report);
+        assertTrue(firstExit.contains("EXISTS(InputRoot.SOAP.Body.Fault[])"), report);
+        assertTrue(firstExit.contains("InputRoot.SOAP.Body.Fault.faultcode = 'Server'"), report);
+        assertTrue(secondExit.contains("PROPAGATE TO TERMINAL 'out3'"), report);
+        assertTrue(secondExit.contains("EXISTS(InputRoot.SOAP.Body.Fault[])"), report);
+        assertTrue(secondExit.contains("NOT TRUE (InputRoot.SOAP.Body.Fault.faultcode = 'Server')"), report);
+        assertGeneratedMapping(generation, "plain", false, "featured", "standard");
+
+        var repeated = generate(generation, "--split-flow");
+        assertEquals(2, repeated.exitCode(), repeated.diagnostics());
+        assertEquals(report, Files.readString(generation.output().resolve("flow-report.md")));
+    }
+
+    @Test
+    void rejectsSplitFlowInManualBindingsMode() throws Exception {
+        var generation = stage("plain");
+        var diagnostics = new StringWriter();
+        var command = new CommandLine(new EsqlMapStructCommand()).setErr(new PrintWriter(diagnostics));
+        int code = command.execute("--split-flow", "--input", generation.esql().toString(),
+                "--bindings", temporary.resolve("unused.properties").toString(),
+                "--output", generation.output().toString());
+        assertEquals(2, code);
+        assertTrue(diagnostics.toString().contains("--bindings"), diagnostics::toString);
+        assertFalse(Files.exists(generation.output()));
+    }
+
+    @Test
+    void reportsExitsWithoutInventingAnEmptyMapper() throws Exception {
+        var generation = stage("plain");
+        Files.writeString(generation.esql(), """
+                CREATE COMPUTE MODULE Dispatch
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        PROPAGATE TO TERMINAL 'out4';
+                        RETURN FALSE;
+                    END;
+                END MODULE;
+                """);
+
+        var report = assertReportOnly(generation);
+        assertTrue(report.contains("PROPAGATE TO TERMINAL 'out4'"), report);
+        assertTrue(report.contains("RETURN FALSE"), report);
+        assertTrue(report.contains("Неявного выхода через терминал `out` нет"), report);
+    }
+
+    @Test
+    void doesNotMergeTwoDifferentPayloadsAcrossAConditionalExit() throws Exception {
+        var generation = stage("plain");
+        Files.writeString(generation.esql(), FLOW.replace("RETURN TRUE;", """
+                IF InputRoot.XMLNSC.Swatch.Title = 'Violet' THEN
+                    PROPAGATE TO TERMINAL 'out4';
+                END IF;
+                SET OutputRoot.XMLNSC.dst:Index.dst:Title = 'new';
+                RETURN TRUE;
+                """));
+
+        var report = assertReportOnly(generation);
+        assertTrue(report.contains("InputRoot.XMLNSC.Swatch.Title = 'Violet'"), report);
+        assertTrue(report.contains("PROPAGATE TO TERMINAL 'out4'"), report);
+    }
+
+    @Test
+    void keepsManualFindingsWhenSchemaBindingFails() throws Exception {
+        var generation = stage("plain");
+        Files.writeString(generation.esql(), FLOW.replace("Swatch.Title", "Swatch.Unknown"));
+
+        var report = assertReportOnly(generation);
+        assertTrue(report.contains("Unknown"), report);
+        assertTrue(report.contains("21:9"), report);
+        assertTrue(report.contains("PROPAGATE TO TERMINAL 'out2'"), report);
+    }
+
+    @Test
+    void preservesAbsentAndEmptyContainersWhileCopyingAnOptionalSubtree() throws Exception {
+        var schema = """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="%s"><xs:complexType><xs:sequence>
+                    <xs:element name="%s" minOccurs="0"><xs:complexType><xs:sequence>
+                      <xs:element name="Year" type="xs:string" minOccurs="0"/>
+                      <xs:element name="City" type="xs:string" minOccurs="0"/>
+                    </xs:sequence></xs:complexType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """;
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE SaveRecord
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        SET OutputRoot.XMLNSC.Archive.Entry = InputRoot.XMLNSC.Library.Record;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, schema.formatted("Library", "Record"), schema.formatted("Archive", "Entry"));
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Library/>", "<Archive/>"),
+                example("<Library><Record/></Library>", "<Archive><Entry/></Archive>"),
+                example("<Library><Record><Year/><City>Oslo</City></Record></Library>",
+                        "<Archive><Entry><Year/><City>Oslo</City></Entry></Archive>")));
+    }
+
+    @Test
+    void givesCallerControlOverEnvironmentAndReadsThePreviouslyAssignedOutputThroughItsAlias() throws Exception {
+        var generation = stage("plain");
+        Files.writeString(generation.esql(), """
+                CREATE COMPUTE MODULE ChooseLabel
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        DECLARE dst NAMESPACE 'urn:example:index';
+                        SET OutputRoot.XMLNSC.dst:Index.dst:Meta.dst:Key = InputRoot.XMLNSC.Swatch.Details.Identifier;
+                        DECLARE meta REFERENCE TO OutputRoot.XMLNSC.dst:Index.dst:Meta;
+                        SET meta.dst:Kind = COALESCE(Environment.Options.Label, 'draft');
+                        SET OutputRoot.XMLNSC.dst:Index.dst:Title = meta.dst:Kind;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """);
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var manifest = Files.readString(generation.output().resolve("mapping.properties"));
+        assertTrue(manifest.contains("environment.0=Options.Label"), manifest);
+        var input = fixture("plain/standard/input.xml");
+        var expected = """
+                <Index xmlns="urn:example:index">
+                  <Meta><Kind>%1$s</Kind><Key>B9</Key></Meta>
+                  <Title>%1$s</Title>
+                </Index>
+                """;
+        assertGeneratedMapping(generation, false, List.of(
+                new Example(input, parseXml(expected.formatted("draft")), Map.of()),
+                new Example(input, parseXml(expected.formatted("live")), Map.of("Options.Label", "live")),
+                new Example(input, parseXml(expected.formatted("")), Map.of("Options.Label", ""))));
+    }
+
+    private static Example example(String input, String expected) throws Exception {
+        return new Example(parseXml(input), parseXml(expected), Map.of());
+    }
+
+    private static String assertReportOnly(Generation generation) throws Exception {
+        var result = generate(generation, "--split-flow");
+        assertEquals(2, result.exitCode(), result.diagnostics());
+        try (var files = Files.list(generation.output())) {
+            assertEquals(List.of("flow-report.md"), files.map(file -> file.getFileName().toString()).toList());
+        }
+        return Files.readString(generation.output().resolve("flow-report.md"));
+    }
+
     private Generation stage(String profile) throws Exception {
+        return stageSources(fixtureText(profile + "/map.esql"),
+                fixtureText(profile + "/source.xsd"), fixtureText(profile + "/target.xsd"));
+    }
+
+    private Generation stageSources(String esql, String source, String target) throws Exception {
         return new Generation(
-                Files.writeString(temporary.resolve("source.esql"), fixtureText(profile + "/map.esql")),
-                Files.writeString(temporary.resolve("source.xsd"), fixtureText(profile + "/source.xsd")),
-                Files.writeString(temporary.resolve("target.xsd"), fixtureText(profile + "/target.xsd")),
+                Files.writeString(temporary.resolve("source.esql"), esql),
+                Files.writeString(temporary.resolve("source.xsd"), source),
+                Files.writeString(temporary.resolve("target.xsd"), target),
                 temporary.resolve("generated"));
     }
 
@@ -172,6 +382,16 @@ class EsqlXsdMapStructEndToEndTest {
 
     private void assertGeneratedMapping(Generation generation, String profile, boolean soap, String... scenarios)
             throws Exception {
+        var examples = new ArrayList<Example>();
+        for (String scenario : scenarios) {
+            var prefix = profile + "/" + scenario + "/";
+            examples.add(new Example(fixture(prefix + "input.xml"), fixture(prefix + "expected.xml"), Map.of()));
+        }
+        assertGeneratedMapping(generation, soap, examples);
+    }
+
+    private void assertGeneratedMapping(Generation generation, boolean soap, List<Example> examples)
+            throws Exception {
         var manifest = new Properties();
         try (var reader = Files.newBufferedReader(generation.output().resolve("mapping.properties"))) {
             manifest.load(reader);
@@ -184,24 +404,25 @@ class EsqlXsdMapStructEndToEndTest {
             var outputType = loader.loadClass(property(manifest, "outputType"));
             var implementation = loader.loadClass(property(manifest, "mapper") + "Impl");
             var mapper = implementation.getConstructor().newInstance();
-            var map = implementation.getMethod("map", inputType);
+            boolean needsContext = manifest.containsKey("environment.0");
+            var map = needsContext ? implementation.getMethod("map", inputType, Map.class)
+                    : implementation.getMethod("map", inputType);
             var jaxb = JAXBContext.newInstance(inputType, outputType);
             var unmarshaller = jaxb.createUnmarshaller();
             unmarshaller.setSchema(schema(generation.source()));
             var marshaller = jaxb.createMarshaller();
             marshaller.setSchema(schema(generation.target()));
 
-            for (String scenario : scenarios) {
-                var prefix = profile + "/" + scenario + "/";
-                var xml = fixture(prefix + "input.xml").getDocumentElement();
-                var input = payload(xml, sourceName, soap);
+            for (var example : examples) {
+                var input = payload(example.input().getDocumentElement(), sourceName, soap);
 
                 var value = unmarshaller.unmarshal(new DOMSource(input), inputType);
                 assertEquals(sourceName, value.getName());
-                var mapped = map.invoke(mapper, value.getValue());
+                var mapped = needsContext ? map.invoke(mapper, value.getValue(), example.environment())
+                        : map.invoke(mapper, value.getValue());
                 var target = new DOMResult();
                 marshaller.marshal(element(targetName, outputType, mapped), target);
-                assertXml(fixture(prefix + "expected.xml"), (Document) target.getNode());
+                assertXml(example.expected(), (Document) target.getNode());
             }
         }
     }
@@ -258,6 +479,9 @@ class EsqlXsdMapStructEndToEndTest {
 
     private static String classpathEntry(Class<?> type) throws Exception {
         return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+    }
+
+    private record Example(Document input, Document expected, Map<String, String> environment) {
     }
 
     private record Generation(Path esql, Path source, Path target, Path output) {

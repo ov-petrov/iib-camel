@@ -85,6 +85,7 @@ public final class EsqlMapStructGenerator {
             case Read read -> read.path().root() == Root.OUTPUT
                     ? output(read.path(), position)
                     : "input." + binding(read.path(), position) + "()";
+            default -> throw new IllegalArgumentException("Value requires XSD split-flow mode");
         };
     }
 

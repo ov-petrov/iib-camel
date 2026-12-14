@@ -1,0 +1,438 @@
+package ru.petrovov.iib_camel.converter.esql.mapstruct;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowTokens.Token;
+
+public final class EsqlFlowProjection {
+
+    public record Result(String payload, List<Event> events) {
+        public Result {
+            events = List.copyOf(events);
+        }
+    }
+
+    public record Event(String kind, int line, int column, String statement, List<String> conditions) {
+        public Event {
+            conditions = List.copyOf(conditions);
+        }
+    }
+
+    private static final Set<String> HEADERS = Set.of("Properties", "MQMD", "MQRFH2", "MQRFH",
+            "MQCIH", "MQDLH", "MQIIH", "MQMDE", "MQRMH", "MQSAPH", "MQWIH", "MQXQH",
+            "HTTPRequestHeader", "HTTPResponseHeader", "HTTPInputHeader", "JMSProperties",
+            "JMSTransport", "JMSHeader", "JMSCorrelationID", "MQIMS");
+    private static final int MAX_NESTING = 128;
+
+    private final String source;
+    private final char[] projected;
+    private final List<Token> tokens;
+    private final List<Event> events = new ArrayList<>();
+    private final Set<String> headerReferences = new HashSet<>();
+    private int index;
+    private int writes;
+    private boolean sentPayload;
+    private boolean mayHaveClearedPayload;
+    private boolean passthrough;
+    private boolean unsafe;
+
+    private EsqlFlowProjection(String source) {
+        this.source = source;
+        this.projected = source.toCharArray();
+        this.tokens = new EsqlFlowTokens(source).scan();
+    }
+
+    public static Result project(String source) {
+        return new EsqlFlowProjection(Objects.requireNonNull(source, "source")).project();
+    }
+
+    private Result project() {
+        if (at("BROKER", "SCHEMA")) {
+            int start = index;
+            index += 2;
+            name();
+            while (at(".")) {
+                index++;
+                name();
+            }
+            if (at(";")) {
+                index++;
+            }
+            remove("MANUAL", start, List.of());
+        }
+        declarations();
+        expect("CREATE", "COMPUTE", "MODULE");
+        name();
+        boolean main = false;
+        while (!at("END", "MODULE")) {
+            if (at("DECLARE")) {
+                declarations();
+            } else if (at("CREATE", "FUNCTION", "Main")) {
+                if (main) {
+                    throw token(index).error("duplicate Main");
+                }
+                main = true;
+                expect("CREATE", "FUNCTION", "Main", "(", ")", "RETURNS", "BOOLEAN", "BEGIN");
+                block(List.of(), 0);
+                expect("END", ";");
+            } else if (at("CREATE", "FUNCTION") || at("CREATE", "PROCEDURE")) {
+                routine();
+            } else {
+                throw token(index).error("expected Main, procedure, declaration or END MODULE");
+            }
+        }
+        if (!main) {
+            throw token(index).error("missing Main");
+        }
+        if (writes == 0) {
+            reject(index, "No XML payload assignments to map", List.of());
+        }
+        expect("END", "MODULE", ";");
+        if (!at("")) {
+            throw token(index).error("expected end of module source");
+        }
+        return new Result(unsafe ? null : new String(projected), events);
+    }
+
+    private void declarations() {
+        while (at("DECLARE")) {
+            int start = index;
+            statementEnd();
+            declaration(start, List.of());
+        }
+    }
+
+    private void routine() {
+        int start = index;
+        index += 2;
+        name();
+        while (!at("BEGIN") && !at(";")) {
+            step();
+        }
+        event("ROUTINE", start, text(start, index), List.of());
+        if (at(";")) {
+            index++;
+        } else {
+            index++;
+            int depth = 1;
+            while (depth > 0) {
+                if (at("BEGIN")) {
+                    depth++;
+                } else if (at("END", ";")) {
+                    depth--;
+                }
+                step();
+            }
+            expect(";");
+        }
+        erase(start, index);
+    }
+
+    private List<String> block(List<String> guards, int depth) {
+        if (depth > MAX_NESTING) {
+            throw token(index).error("maximum IF nesting depth exceeded");
+        }
+        while (!at("END") && !at("ELSE") && !at("ELSEIF")) {
+            if (guards == null) {
+                throw token(index).error("unreachable statement after RETURN");
+            }
+            if (at("IF")) {
+                guards = branch(guards, depth);
+            } else if (at("WHILE")) {
+                loop(guards, depth);
+            } else {
+                int start = index;
+                statementEnd();
+                if (matches(start, "RETURN")) {
+                    if (matches(start, "RETURN", "TRUE")) {
+                        noteClearedPayload(start, guards);
+                    }
+                    event("RETURN", start, text(start, index), guards);
+                    if (depth > 0) {
+                        sentPayload |= writes > 0 && !matches(start, "RETURN", "FALSE", ";");
+                        erase(start, index);
+                    }
+                    guards = null;
+                } else {
+                    statement(start, guards, depth);
+                }
+            }
+        }
+        return guards;
+    }
+
+    private void loop(List<String> guards, int depth) {
+        int start = index++;
+        int previousWrites = writes;
+        String predicate = condition("DO");
+        event("MANUAL", start, text(start, index), guards);
+        var bodyGuards = plus(guards, "WHILE (" + predicate + ")");
+        var successor = block(bodyGuards, depth + 1);
+        expect("END", "WHILE", ";");
+        if (writes != previousWrites || !bodyGuards.equals(successor)) {
+            reject(start, "Loop contains payload writes or RETURN", guards);
+        }
+        erase(start, index);
+    }
+
+    private String condition(String delimiter) {
+        int start = index;
+        while (!at(delimiter)) {
+            if (at(";")) {
+                throw token(index).error("expected " + delimiter);
+            }
+            step();
+        }
+        if (index == start) {
+            throw token(index).error("empty condition");
+        }
+        return text(start, index++);
+    }
+
+    private List<String> branch(List<String> guards, int depth) {
+        int start = index;
+        int previousWrites = writes;
+        var remaining = guards;
+        var successors = new ArrayList<List<String>>();
+        boolean returns = false;
+        do {
+            index++;
+            var predicate = condition("THEN");
+            var successor = block(plus(remaining, predicate), depth + 1);
+            if (successor == null) {
+                returns = true;
+            } else {
+                successors.add(successor);
+                returns |= successor.size() > remaining.size() + 1;
+            }
+            remaining = plus(remaining, "NOT TRUE (" + predicate + ")");
+        } while (at("ELSEIF"));
+
+        int alternate = -1;
+        if (at("ELSE")) {
+            index++;
+            if (successors.isEmpty() && writes == 0) {
+                alternate = index;
+            }
+            var successor = block(remaining, depth + 1);
+            returns |= successor == null || successor.size() > remaining.size();
+            remaining = successor;
+        }
+        if (remaining != null) {
+            successors.add(remaining);
+        }
+        int end = index;
+        expect("END", "IF", ";");
+        if (previousWrites == writes) {
+            erase(start, index);
+        } else if (alternate >= 0 && remaining != null) {
+            erase(start, alternate);
+            erase(end, index);
+        } else if (returns) {
+            reject(start, "RETURN in a payload branch requires separate routing", guards);
+        }
+        if (!returns) {
+            return guards;
+        }
+        if (successors.isEmpty()) {
+            return null;
+        }
+        if (successors.size() == 1) {
+            return successors.getFirst();
+        }
+        var paths = successors.stream()
+                .map(path -> "(" + String.join(") AND (", path.subList(guards.size(), path.size())) + ")")
+                .toList();
+        return plus(guards, "(" + String.join(") OR (", paths) + ")");
+    }
+
+    private void statement(int start, List<String> guards, int depth) {
+        if (matches(start, "DECLARE")) {
+            declaration(start, guards);
+        } else if (matches(start, "CALL")) {
+            remove("CALL", start, guards);
+        } else if (matches(start, "PROPAGATE")) {
+            noteClearedPayload(start, guards);
+            sentPayload |= writes > 0;
+            if (!contains(start, "DELETE", "NONE")) {
+                mayHaveClearedPayload |= writes > 0;
+                if (depth == 0) {
+                    passthrough = false;
+                }
+            }
+            remove("EXIT", start, guards);
+        } else if (matches(start, "SET", "OutputRoot", ".", "XMLNSC", "=", "InputRoot", ".", "XMLNSC", ";")
+                || matches(start, "SET", "OutputRoot", "=", "InputRoot", ";")) {
+            if (writes > 0) {
+                reject(start, "Full message copy would replace previous XML writes", guards);
+            }
+            passthrough = true;
+            remove("PASSTHROUGH", start, guards);
+        } else if (headerOperation(start)) {
+            remove("HEADER", start, guards);
+        } else if (matches(start, "SET", "Environment", ".")
+                || matches(start, "SET", "OutputLocalEnvironment", ".")) {
+            remove("MANUAL", start, guards);
+        } else if (matches(start, "SET")) {
+            if (sentPayload || passthrough) {
+                reject(start, "Cannot merge distinct propagated bodies or overwrite a full tree copy", guards);
+            }
+            writes++;
+            event("PAYLOAD", start, text(start, index), guards);
+        } else {
+            reject(start, text(start, index), guards);
+        }
+    }
+
+    private void noteClearedPayload(int start, List<String> guards) {
+        if (mayHaveClearedPayload) {
+            event("MANUAL", start, "После PROPAGATE выходное дерево могло быть очищено. "
+                    + "Проверьте содержимое сообщения на этом выходе вручную.", guards);
+        }
+    }
+
+    private void declaration(int start, List<String> guards) {
+        if (matches(start + 2, "NAMESPACE")) {
+            return;
+        }
+        if (matches(start + 2, "REFERENCE", "TO")) {
+            if (headerPath(start + 4)) {
+                if (guards.isEmpty()) {
+                    headerReferences.add(token(start + 1).text());
+                }
+                remove("HEADER", start, guards);
+            } else if (matches(start + 4, "InputRoot", ".", "SOAP")
+                    || matches(start + 4, "Environment") || matches(start + 4, "LocalEnvironment")) {
+                remove("MANUAL", start, guards);
+            }
+            return;
+        }
+        remove("MANUAL", start, guards);
+    }
+
+    private boolean headerOperation(int start) {
+        if (matches(start, "SET")) {
+            return headerPath(start + 1);
+        }
+        if (matches(start, "DELETE", "FIELD")) {
+            return headerPath(start + 2);
+        }
+        if (matches(start, "CREATE", "FIELD")) {
+            return headerPath(start + 2);
+        }
+        if (matches(start, "CREATE") && matches(start + 2, "OF")) {
+            if (headerPath(start + 3)) {
+                return true;
+            }
+            if (matches(start + 3, "OutputRoot", "DOMAIN")) {
+                String domain = token(start + 5).text();
+                return domain.length() > 2 && domain.startsWith("'")
+                        && HEADERS.contains(domain.substring(1, domain.length() - 1));
+            }
+        }
+        return false;
+    }
+
+    private boolean headerPath(int start) {
+        return headerReferences.contains(token(start).text())
+                || ((matches(start, "OutputRoot", ".") || matches(start, "InputRoot", "."))
+                && HEADERS.contains(token(start + 2).text()));
+    }
+
+    private void statementEnd() {
+        int start = index;
+        while (!at(";")) {
+            if (index > start && !matches(index - 1, ".") && !matches(index - 1, ":")
+                    && (at("SET") || at("PROPAGATE") || at("CALL") || at("RETURN"))) {
+                throw token(index).error("missing ';' before " + token(index).text());
+            }
+            step();
+        }
+        index++;
+    }
+
+    private void remove(String kind, int start, List<String> guards) {
+        event(kind, start, text(start, index), guards);
+        erase(start, index);
+    }
+
+    private void reject(int start, String reason, List<String> guards) {
+        event("UNSAFE", start, reason, guards);
+        unsafe = true;
+    }
+
+    private void event(String kind, int start, String statement, List<String> guards) {
+        var token = token(start);
+        events.add(new Event(kind, token.line(), token.column(), statement, guards));
+    }
+
+    private void erase(int start, int end) {
+        int limit = token(end - 1).end();
+        for (int i = token(start).start(); i < limit; i++) {
+            if (projected[i] != '\n' && projected[i] != '\r') {
+                projected[i] = ' ';
+            }
+        }
+    }
+
+    private String text(int start, int end) {
+        return source.substring(token(start).start(), token(end - 1).end());
+    }
+
+    private static List<String> plus(List<String> path, String condition) {
+        var result = new ArrayList<>(path);
+        result.add(condition);
+        return List.copyOf(result);
+    }
+
+    private boolean contains(int start, String... words) {
+        for (int i = start; i + words.length <= index; i++) {
+            if (matches(i, words)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean matches(int start, String... words) {
+        for (int i = 0; i < words.length; i++) {
+            if (!token(start + i).text().equalsIgnoreCase(words[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean at(String... words) {
+        return matches(index, words);
+    }
+
+    private void expect(String... words) {
+        if (!at(words)) {
+            throw token(index).error("expected " + String.join(" ", words));
+        }
+        index += words.length;
+    }
+
+    private void name() {
+        if (!token(index).text().matches("[A-Za-z_][A-Za-z_0-9]*")) {
+            throw token(index).error("expected name");
+        }
+        index++;
+    }
+
+    private void step() {
+        if (at("")) {
+            throw token(index).error("unexpected end of source");
+        }
+        index++;
+    }
+
+    private Token token(int position) {
+        return tokens.get(Math.min(position, tokens.size() - 1));
+    }
+}
