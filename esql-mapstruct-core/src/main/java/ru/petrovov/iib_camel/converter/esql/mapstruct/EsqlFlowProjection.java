@@ -57,14 +57,20 @@ public final class EsqlFlowProjection {
 
     public static Result review(String source) {
         var analysis = new EsqlFlowProjection(Objects.requireNonNull(source, "source"));
+        var database = EsqlDatabaseInventory.scan(source, analysis.tokens);
         try {
-            return analysis.project();
+            var result = analysis.project();
+            var events = new ArrayList<>(result.events());
+            events.addAll(database);
+            boolean databaseWrite = database.stream().anyMatch(event -> "DB_WRITE".equals(event.kind()));
+            return new Result(databaseWrite ? null : result.payload(), events);
         } catch (IllegalArgumentException e) {
             var candidates = new ArrayList<Event>();
             var location = analysis.token(analysis.index);
             candidates.add(new Event("UNSAFE", location.line(), location.column(), e.getMessage(), List.of(),
                     "Структурный разбор прерван. Ниже только кандидаты, а не доказанные пути выполнения."));
             candidates.addAll(EsqlExitInventory.scan(source, analysis.tokens, 0, analysis.tokens.size() - 1, false));
+            candidates.addAll(database);
             return new Result(null, candidates);
         }
     }

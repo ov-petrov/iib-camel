@@ -45,7 +45,7 @@ public final class EsqlMapping {
         }
     }
 
-    public sealed interface Value permits Text, Read, EnvironmentRead, Coalesce {
+    public sealed interface Value permits Text, Read, EnvironmentRead, Coalesce, Lookup {
     }
 
     public record Text(String value) implements Value {
@@ -58,5 +58,16 @@ public final class EsqlMapping {
     }
 
     public record Coalesce(Value primary, Text fallback) implements Value {
+    }
+
+    public record LookupKey(String column, Value value) {
+    }
+
+    public record Lookup(Position position, List<String> table, String resultColumn, List<LookupKey> keys)
+            implements Value {
+        public Lookup {
+            table = List.copyOf(table);
+            keys = List.copyOf(keys);
+        }
     }
 }

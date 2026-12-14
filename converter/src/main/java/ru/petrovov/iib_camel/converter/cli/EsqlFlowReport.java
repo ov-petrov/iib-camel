@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowProjection.Event;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLookupPlan;
 
 final class EsqlFlowReport {
 
@@ -12,7 +13,7 @@ final class EsqlFlowReport {
     private EsqlFlowReport() {
     }
 
-    static String render(List<Event> events, String failure) {
+    static String render(List<Event> events, String failure, EsqlLookupPlan lookups) {
         var report = new StringBuilder("""
                 # Перенос ESQL-потока
 
@@ -40,9 +41,43 @@ final class EsqlFlowReport {
         } else {
             exits.forEach(event -> entry(report, event));
         }
+        var database = events.stream().filter(EsqlFlowReport::isDatabase).toList();
+        if (lookups != null && !lookups.hooks().isEmpty()) {
+            renderLookups(report, lookups);
+        }
+        if (!database.isEmpty()) {
+            report.append("## Ссылки на БД в исходнике\n\n");
+            database.forEach(event -> entry(report, event));
+        }
         report.append("## Остальные операции исходного ESQL\n\n");
-        events.stream().filter(event -> !isExit(event)).forEach(event -> entry(report, event));
+        events.stream().filter(event -> !isExit(event) && !isDatabase(event)).forEach(event -> entry(report, event));
         return report.toString();
+    }
+
+    private static void renderLookups(StringBuilder report, EsqlLookupPlan plan) {
+        report.append("## Интерфейс справочников\n\n");
+        block(report, plan.repositoryType());
+        report.append("Передайте реализацию в маппер. Она выполняет только чтение; ")
+                .append("SQL, источник данных и операции с транзакцией конвертер не генерирует. ")
+                .append("Для отсутствующей строки или значения верните null. ")
+                .append("При нескольких строках воспроизведите выбор первой строки по правилам исходного запроса. ")
+                .append("Если какой-либо ключ равен null, маппер не вызывает репозиторий.\n\n");
+        for (var hook : plan.hooks()) {
+            var lookup = hook.lookup();
+            report.append("### ").append(hook.method()).append(" · ").append(lookup.position().line())
+                    .append(':').append(lookup.position().column()).append("\n\n");
+            var details = new StringBuilder("Database.").append(String.join(".", lookup.table()))
+                    .append("\nРезультат: ").append(lookup.resultColumn()).append(" (String)");
+            for (int i = 0; i < lookup.keys().size(); i++) {
+                details.append("\nkey").append(i + 1).append(": String, ")
+                        .append(lookup.keys().get(i).column()).append(" = key").append(i + 1);
+            }
+            block(report, details.toString());
+        }
+    }
+
+    private static boolean isDatabase(Event event) {
+        return event.kind().startsWith("DB_");
     }
 
     private static boolean isExit(Event event) {
@@ -60,7 +95,9 @@ final class EsqlFlowReport {
             report.append(event.detail()).append("\n\n");
         }
         if (event.conditions().isEmpty()) {
-            report.append(event.kind().endsWith("CANDIDATE") ? "Условие не определено.\n\n" : "Без условия.\n\n");
+            if (!isDatabase(event)) {
+                report.append(event.kind().endsWith("CANDIDATE") ? "Условие не определено.\n\n" : "Без условия.\n\n");
+            }
         } else {
             report.append("Условие:\n\n");
             block(report, String.join("\nAND ", event.conditions()));

@@ -13,6 +13,7 @@ import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
@@ -72,12 +73,16 @@ public final class EsqlXsdMapStructGenerator {
     private final String stateType;
     private final Map<Path, List<Container>> containers = new LinkedHashMap<>();
     private final Map<Assign, XsdSubtreeCopy> copies;
+    private final EsqlLookupPlan lookups;
+    private final Map<Lookup, String> lookupMethods = new LinkedHashMap<>();
     private int containerIndex = 1;
 
     private EsqlXsdMapStructGenerator(String mapperName, String outputType,
                                       Map<Path, Field> inputBindings, Map<Path, Field> outputBindings,
-                                      Map<Assign, XsdSubtreeCopy> copies) {
+                                      Map<Assign, XsdSubtreeCopy> copies, EsqlLookupPlan lookups) {
         this.copies = copies;
+        this.lookups = lookups;
+        lookups.hooks().forEach(hook -> lookupMethods.put(hook.lookup(), hook.method()));
         stateType = mapperName + "State";
         output = new Container(outputType, 0, null);
 
@@ -94,12 +99,13 @@ public final class EsqlXsdMapStructGenerator {
 
     public static String generate(Program program, String packageName, String mapperName, String inputType,
                                   String outputType, Map<Path, Field> input, Map<Path, Field> output) {
-        return generate(program, packageName, mapperName, inputType, outputType, input, output, Map.of(), false);
+        return generate(program, packageName, mapperName, inputType, outputType, input, output, Map.of(), false,
+                EsqlLookupPlan.build(program, packageName, mapperName));
     }
 
     static String generate(Program program, String packageName, String mapperName, String inputType,
                            String outputType, Map<Path, Field> input, Map<Path, Field> output,
-                           Map<Assign, XsdSubtreeCopy> copies, boolean environment) {
+                           Map<Assign, XsdSubtreeCopy> copies, boolean environment, EsqlLookupPlan lookups) {
         if (packageName == null || !SourceVersion.isName(packageName)) {
             throw new IllegalArgumentException("Invalid package name: " + packageName);
         }
@@ -109,7 +115,7 @@ public final class EsqlXsdMapStructGenerator {
         }
         requireType(inputType);
         requireType(outputType);
-        return new EsqlXsdMapStructGenerator(mapperName, outputType, input, output, copies)
+        return new EsqlXsdMapStructGenerator(mapperName, outputType, input, output, copies, lookups)
                 .render(program, packageName, mapperName, inputType, environment);
     }
 
@@ -220,10 +226,14 @@ public final class EsqlXsdMapStructGenerator {
                 .append("    public final ").append(output.javaType).append(" map(")
                 .append(inputType).append(" input")
                 .append(environment ? ", java.util.Map<java.lang.String, java.lang.String> environment" : "")
+                .append(lookupMethods.isEmpty() ? "" : ", " + lookups.repositoryType() + " lookups")
                 .append(") {\n")
                 .append("        java.util.Objects.requireNonNull(input, \"input\");\n")
                 .append("        var state = new ").append(stateType).append("();\n");
 
+        if (!lookupMethods.isEmpty()) {
+            source.append("        java.util.Objects.requireNonNull(lookups, \"lookups\");\n");
+        }
         statements(program.statements(), "        ");
         source.append("        return create0(state);\n")
                 .append("    }\n\n")
@@ -231,6 +241,7 @@ public final class EsqlXsdMapStructGenerator {
                 .append("        return left != null && left.equals(right);\n")
                 .append("    }\n\n");
 
+        lookups.hooks().forEach(this::renderLookup);
         for (int i = 0; i < inputs.size(); i++) {
             renderRead(i, inputType, inputs.get(i));
         }
@@ -244,6 +255,23 @@ public final class EsqlXsdMapStructGenerator {
                 .forEach(container -> source.append("        private boolean present")
                         .append(container.index).append(";\n"));
         return source.append("    }\n}\n").toString();
+    }
+
+    private void renderLookup(EsqlLookupPlan.Hook hook) {
+        source.append("    private static java.lang.String ").append(hook.method()).append('(')
+                .append(lookups.repositoryType()).append(" lookups");
+        var names = new ArrayList<String>();
+        for (int i = 0; i < hook.lookup().keys().size(); i++) {
+            String name = "key" + (i + 1);
+            names.add(name);
+            source.append(", java.lang.String ").append(name);
+        }
+        source.append(") {\n")
+                .append("        if (")
+                .append(String.join(" || ", names.stream().map(name -> name + " == null").toList()))
+                .append(") {\n            return null;\n        }\n")
+                .append("        return lookups.").append(hook.method()).append('(')
+                .append(String.join(", ", names)).append(");\n    }\n\n");
     }
 
     private void renderRead(int index, String inputType, Field field) {
@@ -366,6 +394,9 @@ public final class EsqlXsdMapStructGenerator {
         return switch (value) {
             case Text text -> literal(text.value());
             case EnvironmentRead read -> "environment.get(" + literal(read.key()) + ")";
+            case Lookup lookup -> lookupMethods.get(lookup) + "(lookups, "
+                    + String.join(", ", lookup.keys().stream()
+                            .map(key -> expression(key.value(), lookup.position())).toList()) + ")";
             case Coalesce coalesce -> "java.util.Objects.requireNonNullElse("
                     + expression(coalesce.primary(), position) + ", " + literal(coalesce.fallback().value()) + ")";
             case Read read -> read.path().root() == Root.OUTPUT

@@ -3,6 +3,8 @@ package ru.petrovov.iib_camel.converter.esql.mapping;
 import java.io.File;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -27,6 +29,8 @@ import jakarta.xml.bind.JAXBContext;
 import jakarta.xml.bind.JAXBElement;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mapstruct.Mapper;
 import org.mapstruct.ap.MappingProcessor;
 import org.w3c.dom.Document;
@@ -376,6 +380,119 @@ class EsqlXsdMapStructEndToEndTest {
         assertFalse(report.contains("Неявный выход через терминал"), report);
     }
 
+    @Test
+    void injectsReadOnlyHooksWithOrderedKeysAndKeepsLookupCallsInTheirBranches() throws Exception {
+        var generation = stage("plain");
+        Files.writeString(generation.esql(), """
+                CREATE COMPUTE MODULE PaletteLookup
+                  CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                    DECLARE dst NAMESPACE 'urn:example:index';
+                    SET OutputRoot.XMLNSC.dst:Index.dst:Meta.dst:Key = InputRoot.XMLNSC.Swatch.Details.Identifier;
+                    SET OutputRoot.XMLNSC.dst:Index.dst:Meta.dst:Kind = COALESCE(THE(
+                      SELECT ITEM P."Category Name" FROM Database.Catalog.Palette AS P
+                      WHERE P.Code = InputRoot.XMLNSC.Swatch.Details.Identifier AND P.Locale = Environment.Language
+                    ), 'default');
+                    IF InputRoot.XMLNSC.Swatch.Title = 'decorate' THEN
+                      SET OutputRoot.XMLNSC.dst:Index.dst:Title = COALESCE(THE(
+                        SELECT ITEM L.Caption FROM Database.Labels AS L
+                        WHERE L.Code = OutputRoot.XMLNSC.dst:Index.dst:Meta.dst:Key
+                      ), 'no caption');
+                    ELSE
+                      SET OutputRoot.XMLNSC.dst:Index.dst:Title = InputRoot.XMLNSC.Swatch.Title;
+                    END IF;
+                    RETURN TRUE;
+                  END;
+                END MODULE;
+                """);
+
+        var strict = generate(generation);
+        assertEquals(2, strict.exitCode(), strict.diagnostics());
+        assertFalse(Files.exists(generation.output()));
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var report = Files.readString(generation.output().resolve("flow-report.md"));
+        assertTrue(report.contains("EsqlMapperLookupRepository"), report);
+        assertTrue(report.contains("### lookup1 · 5:"), report);
+        assertTrue(report.contains("Database.Catalog.Palette") && report.contains("Category Name"), report);
+        assertTrue(report.contains("key2: String, Locale") && report.contains("### lookup2"), report);
+
+        var calls = new ArrayList<String>();
+        InvocationHandler repository = (_, method, args) -> {
+            calls.add(method.getName() + ":" + String.join("/", java.util.Arrays.copyOf(args, args.length, String[].class)));
+            return switch (method.getName()) {
+                case "lookup1" -> "A7".equals(args[0]) ? "bright" : null;
+                case "lookup2" -> "A7".equals(args[0]) ? "Summer" : null;
+                default -> throw new AssertionError(method.getName());
+            };
+        };
+        assertGeneratedMapping(generation, false, List.of(
+                lookupExample("A7", "decorate", "bright", "Summer", Map.of("Language", "en")),
+                lookupExample("X9", "decorate", "default", "no caption", Map.of("Language", "")),
+                lookupExample("B8", "plain", "default", "plain", Map.of())), repository);
+        assertEquals(List.of("lookup1:A7/en", "lookup2:A7", "lookup1:X9/", "lookup2:X9"), calls);
+    }
+
+    private static Example lookupExample(String key, String title, String kind, String outputTitle,
+                                         Map<String, String> environment) throws Exception {
+        return new Example(parseXml("""
+                <Swatch><Title>%s</Title><Details><Identifier>%s</Identifier></Details></Swatch>
+                """.formatted(title, key)), parseXml("""
+                <Index xmlns="urn:example:index"><Meta><Kind>%s</Kind><Key>%s</Key></Meta><Title>%s</Title></Index>
+                """.formatted(kind, key, outputTitle)), environment);
+    }
+
+    @Test
+    void keepsMissingAndEmptyLookupResultsDistinctForOptionalXml() throws Exception {
+        String schema = """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="%s"><xs:complexType><xs:sequence>
+                    <xs:element name="%s" type="xs:string" minOccurs="0"/>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """;
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  SET OutputRoot.XMLNSC.Card.Label = THE(
+                    SELECT ITEM T.Label FROM Database.Labels AS T WHERE T.Code = InputRoot.XMLNSC.Swatch.Code
+                  );
+                  RETURN TRUE;
+                END; END MODULE;
+                """, schema.formatted("Swatch", "Code"), schema.formatted("Card", "Label"));
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var calls = new ArrayList<>();
+        InvocationHandler repository = (_, method, args) -> {
+            calls.add(args[0]);
+            return "empty".equals(args[0]) ? "" : null;
+        };
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Swatch/>", "<Card/>"),
+                example("<Swatch><Code>missing</Code></Swatch>", "<Card/>"),
+                example("<Swatch><Code>empty</Code></Swatch>", "<Card><Label/></Card>")), repository);
+        assertEquals(List.of("missing", "empty"), calls);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "SET OutputRoot.XMLNSC.dst:Index.dst:Title = (SELECT P.Caption FROM Database.Palette AS P);",
+            "SET OutputRoot.XMLNSC.dst:Index.dst:Title = THE(SELECT ITEM P.Caption FROM Database.Palette AS P WHERE P.Code = 'x' OR P.Code = 'y');",
+            "SET OutputRoot.XMLNSC.dst:Index.dst:Title = PASSTHRU('SELECT caption FROM palette');",
+            "INSERT INTO Database.Palette (Code) VALUES ('x');",
+            "UPDATE Database.Palette AS P SET P.Code = 'x';",
+            "DELETE FROM Database.Palette AS P WHERE P.Code = 'x';"
+    })
+    void reportsDatabaseOperationsOutsideTheReadOnlyProfileWithoutInventingHooks(String operation) throws Exception {
+        var generation = stage("plain");
+        var source = Files.readString(generation.esql());
+        Files.writeString(generation.esql(), source.replace("RETURN TRUE;", operation + "\nRETURN TRUE;"));
+        var report = assertReportOnly(generation);
+        assertTrue(report.contains("## Ссылки на БД в исходнике"), report);
+        assertTrue(report.contains(operation.contains("PASSTHRU") ? "DB_MANUAL"
+                : operation.startsWith("SET") ? "DB_REFERENCE" : "DB_WRITE"), report);
+        assertFalse(report.contains("## Интерфейс справочников"), report);
+    }
+
     private static Example example(String input, String expected) throws Exception {
         return new Example(parseXml(input), parseXml(expected), Map.of());
     }
@@ -427,6 +544,11 @@ class EsqlXsdMapStructEndToEndTest {
 
     private void assertGeneratedMapping(Generation generation, boolean soap, List<Example> examples)
             throws Exception {
+        assertGeneratedMapping(generation, soap, examples, null);
+    }
+
+    private void assertGeneratedMapping(Generation generation, boolean soap, List<Example> examples,
+                                        InvocationHandler repository) throws Exception {
         var manifest = new Properties();
         try (var reader = Files.newBufferedReader(generation.output().resolve("mapping.properties"))) {
             manifest.load(reader);
@@ -440,8 +562,18 @@ class EsqlXsdMapStructEndToEndTest {
             var implementation = loader.loadClass(property(manifest, "mapper") + "Impl");
             var mapper = implementation.getConstructor().newInstance();
             boolean needsContext = manifest.containsKey("environment.0");
-            var map = needsContext ? implementation.getMethod("map", inputType, Map.class)
-                    : implementation.getMethod("map", inputType);
+            List<Class<?>> signature = new ArrayList<>();
+            signature.add(inputType);
+            if (needsContext) {
+                signature.add(Map.class);
+            }
+            Object stub = null;
+            if (repository != null) {
+                var repositoryType = loader.loadClass(property(manifest, "lookupRepository"));
+                signature.add(repositoryType);
+                stub = Proxy.newProxyInstance(loader, new Class<?>[]{repositoryType}, repository);
+            }
+            var map = implementation.getMethod("map", signature.toArray(Class<?>[]::new));
             var jaxb = JAXBContext.newInstance(inputType, outputType);
             var unmarshaller = jaxb.createUnmarshaller();
             unmarshaller.setSchema(schema(generation.source()));
@@ -453,8 +585,15 @@ class EsqlXsdMapStructEndToEndTest {
 
                 var value = unmarshaller.unmarshal(new DOMSource(input), inputType);
                 assertEquals(sourceName, value.getName());
-                var mapped = needsContext ? map.invoke(mapper, value.getValue(), example.environment())
-                        : map.invoke(mapper, value.getValue());
+                List<Object> arguments = new ArrayList<>();
+                arguments.add(value.getValue());
+                if (needsContext) {
+                    arguments.add(example.environment());
+                }
+                if (stub != null) {
+                    arguments.add(stub);
+                }
+                var mapped = map.invoke(mapper, arguments.toArray());
                 var target = new DOMResult();
                 marshaller.marshal(element(targetName, outputType, mapped), target);
                 assertXml(example.expected(), (Document) target.getNode());

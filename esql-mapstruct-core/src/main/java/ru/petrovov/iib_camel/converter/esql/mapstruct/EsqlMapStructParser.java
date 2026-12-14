@@ -12,6 +12,8 @@ import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.LookupKey;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
@@ -116,7 +118,7 @@ public final class EsqlMapStructParser {
             Token name = variableName();
             if (namespaces.containsKey(name.text()) || aliases.containsKey(name.text())
                     || name.is("InputRoot") || name.is("OutputRoot")
-                    || (payloadMode && (name.is("Environment") || name.is("COALESCE")))) {
+                    || (payloadMode && (name.is("Environment") || name.is("COALESCE") || name.is("THE")))) {
                 throw error(name.position(), "duplicate or reserved declaration name '" + name.text() + "'");
             }
             if (accept("NAMESPACE")) {
@@ -192,13 +194,57 @@ public final class EsqlMapStructParser {
             if (payloadMode && current.is("COALESCE")) {
                 consume();
                 expect(Kind.LPAREN, "'('");
-                Value primary = scalarRead();
+                Value primary = payloadRead();
                 expect(Kind.COMMA, "','");
                 Text fallback = new Text(expect(Kind.STRING, "a string literal fallback").text());
                 expect(Kind.RPAREN, "')'");
                 return new Coalesce(primary, fallback);
             }
+            return payloadRead();
+        }
+
+        private Value payloadRead() {
+            if (payloadMode && current.is("THE")) {
+                return lookup();
+            }
             return scalarRead();
+        }
+
+        private Lookup lookup() {
+            Position position = expect("THE").position();
+            expect(Kind.LPAREN, "'('");
+            expect("SELECT");
+            expect("ITEM");
+            var resultAlias = fieldName();
+            expect(Kind.DOT, "'.'");
+            String column = fieldName().text();
+            expect("FROM");
+            expect("Database");
+            var table = new ArrayList<String>();
+            do {
+                expect(Kind.DOT, "'.' and a fixed database table name");
+                table.add(fieldName().text());
+            } while (current.kind() == Kind.DOT && table.size() < 3);
+            expect("AS");
+            String alias = fieldName().text();
+            if (!alias.equals(resultAlias.text())) {
+                throw error(resultAlias.position(), "SELECT ITEM must read a column of the selected table alias");
+            }
+            expect("WHERE");
+            var keys = new ArrayList<LookupKey>();
+            do {
+                Token predicateAlias = fieldName();
+                if (!alias.equals(predicateAlias.text())) {
+                    throw error(predicateAlias.position(), "Lookup predicate must use the selected table alias");
+                }
+                expect(Kind.DOT, "'.'");
+                String keyColumn = fieldName().text();
+                expect(Kind.EQUAL, "'='");
+                Value key = current.kind() == Kind.STRING ? new Text(consume().text()) : scalarRead();
+                keys.add(new LookupKey(keyColumn, key));
+            } while (accept("AND"));
+            expect(Kind.RPAREN, "')' after the lookup predicates");
+            return new Lookup(position, table, column, keys);
         }
 
         private Value scalarRead() {

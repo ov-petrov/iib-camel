@@ -20,6 +20,7 @@ import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
@@ -45,14 +46,15 @@ public final class EsqlXsdMapStructCompiler {
                 diagnostics, false);
     }
 
-    public static void generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
-                                QName targetRoot, String packageName, String mapperName, Path destination,
-                                PrintWriter diagnostics, boolean payloadMode) throws Exception {
+    public static EsqlLookupPlan generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
+                                          QName targetRoot, String packageName, String mapperName, Path destination,
+                                          PrintWriter diagnostics, boolean payloadMode) throws Exception {
         if (!SourceVersion.isName(packageName) || !SourceVersion.isIdentifier(mapperName)
                 || SourceVersion.isKeyword(mapperName) || RESTRICTED_IDENTIFIERS.contains(mapperName)) {
             throw new IllegalArgumentException("Invalid package or mapper name");
         }
         var program = EsqlMapStructParser.parse(esql, payloadMode);
+        var lookups = EsqlLookupPlan.build(program, packageName, mapperName);
         var target = destination.toAbsolutePath().normalize();
         if (target.getParent() == null || Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("Output directory must not already exist: " + destination);
@@ -71,7 +73,7 @@ public final class EsqlXsdMapStructCompiler {
             resolver.checkRequired(assigned);
             var generated = EsqlXsdMapStructGenerator.generate(program, packageName, mapperName,
                     source.javaType(), result.javaType(), resolver.inputs, resolver.outputs,
-                    resolver.copies, !resolver.environmentKeys.isEmpty());
+                    resolver.copies, !resolver.environmentKeys.isEmpty(), lookups);
 
             var bundle = Files.createDirectory(staging.resolve("bundle"));
             copySources(sourceDto, bundle);
@@ -79,20 +81,28 @@ public final class EsqlXsdMapStructCompiler {
             var mapperDirectory = Files.createDirectories(bundle.resolve(packageName.replace('.', '/')));
             Files.writeString(mapperDirectory.resolve(mapperName + ".java"), generated,
                     java.nio.file.StandardOpenOption.CREATE_NEW);
+            if (!lookups.hooks().isEmpty()) {
+                Files.writeString(mapperDirectory.resolve(lookups.simpleName() + ".java"), lookups.repositorySource(),
+                        java.nio.file.StandardOpenOption.CREATE_NEW);
+            }
             Files.writeString(bundle.resolve("mapping.properties"),
-                    metadata(source, result, packageName, mapperName, resolver.environmentKeys));
+                    metadata(source, result, packageName, mapperName, resolver.environmentKeys, lookups));
             Files.move(bundle, target);
+            return lookups;
         } finally {
             deleteTree(staging);
         }
     }
 
     private static String metadata(Model source, Model target, String packageName, String mapperName,
-                                   Set<String> environmentKeys) {
+                                   Set<String> environmentKeys, EsqlLookupPlan lookups) {
         var parameters = new StringBuilder();
         int index = 0;
         for (String key : environmentKeys) {
             parameters.append("environment.").append(index++).append('=').append(escapeProperty(key)).append('\n');
+        }
+        if (!lookups.hooks().isEmpty()) {
+            parameters.append("lookupRepository=").append(escapeProperty(lookups.repositoryType())).append('\n');
         }
         return "inputType=" + escapeProperty(source.javaType()) + "\n"
                 + "outputType=" + escapeProperty(target.javaType()) + "\n"
@@ -253,6 +263,12 @@ public final class EsqlXsdMapStructCompiler {
             }
             if (value instanceof EnvironmentRead read) {
                 environmentKeys.add(read.key());
+                return false;
+            }
+            if (value instanceof Lookup lookup) {
+                for (var key : lookup.keys()) {
+                    read(key.value(), lookup.position(), knownInputValues, assigned);
+                }
                 return false;
             }
             if (value instanceof Coalesce coalesce) {

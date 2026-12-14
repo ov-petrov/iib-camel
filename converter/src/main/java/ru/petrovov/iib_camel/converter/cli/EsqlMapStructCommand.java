@@ -13,6 +13,7 @@ import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Spec;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowProjection;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLookupPlan;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapStructBindingFile;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapStructCompiler;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlXsdMapStructCompiler;
@@ -82,8 +83,8 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
         }
     }
 
-    private void generateFromSchemas(String esql, Path destination, boolean payloadMode) throws Exception {
-        EsqlXsdMapStructCompiler.generate(esql, sourceXsd, targetXsd, root(sourceRoot), root(targetRoot),
+    private EsqlLookupPlan generateFromSchemas(String esql, Path destination, boolean payloadMode) throws Exception {
+        return EsqlXsdMapStructCompiler.generate(esql, sourceXsd, targetXsd, root(sourceRoot), root(targetRoot),
                 packageName == null ? "esql.generated" : packageName,
                 mapperName == null ? "EsqlMapper" : mapperName, destination, spec.commandLine().getErr(), payloadMode);
     }
@@ -99,11 +100,12 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
         try {
             var bundle = staging.resolve("result");
             String failure = null;
+            EsqlLookupPlan lookups = null;
             if (projection.payload() == null) {
                 failure = "Нельзя выделить один XML-маппинг. Смотрите причины и позиции в отчёте.";
             } else {
                 try {
-                    generateFromSchemas(projection.payload(), bundle, true);
+                    lookups = generateFromSchemas(projection.payload(), bundle, true);
                 } catch (IllegalArgumentException e) {
                     failure = e.getMessage() == null ? "Ошибка анализа XML-маппинга" : e.getMessage();
                 }
@@ -111,7 +113,7 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
             if (failure != null) {
                 Files.createDirectory(bundle);
             }
-            Files.writeString(bundle.resolve("flow-report.md"), EsqlFlowReport.render(projection.events(), failure));
+            Files.writeString(bundle.resolve("flow-report.md"), EsqlFlowReport.render(projection.events(), failure, lookups));
             Files.move(bundle, target);
             spec.commandLine().getOut().println(output);
             if (failure != null) {
