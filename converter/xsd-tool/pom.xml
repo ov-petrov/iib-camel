@@ -3,18 +3,16 @@
   <modelVersion>4.0.0</modelVersion>
 
   <parent>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-parent</artifactId>
-    <version>4.1.2</version>
-    <relativePath />
+    <groupId>ru.petrovov.iib_camel</groupId>
+    <artifactId>iib-camel-converter-build</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <relativePath>../pom.xml</relativePath>
   </parent>
 
-  <groupId>ru.petrovov.iib_camel</groupId>
   <artifactId>iib-camel-runtime-lite-xsd-tool</artifactId>
-  <version>0.0.1-SNAPSHOT</version>
 
   <properties>
-    <java.version>21</java.version>
+    <maven.compiler.release>21</maven.compiler.release>
     <xmlbeans.version>5.4.1</xmlbeans.version>
     <javaparser.version>3.27.1</javaparser.version>
     <picocli.version>4.7.6</picocli.version>
@@ -61,21 +59,12 @@
   <build>
     <finalName>xsd-tool-lib</finalName>
 
-    <resources>
-      <resource>
-        <directory>${project.basedir}/../..</directory>
-        <targetPath>META-INF</targetPath>
-        <includes>
-          <include>LICENSE</include>
-          <include>NOTICE</include>
-        </includes>
-      </resource>
-      <resource>
-        <directory>src/main/resources</directory>
-      </resource>
-    </resources>
 
     <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-antrun-plugin</artifactId>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-shade-plugin</artifactId>
@@ -131,6 +120,14 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>
+        <executions>
+          <execution>
+            <goals>
+              <goal>integration-test</goal>
+              <goal>verify</goal>
+            </goals>
+          </execution>
+        </executions>
         <configuration>
           <systemPropertyVariables>
             <xsd-tool.jar>${project.build.directory}/xsd-tool.jar</xsd-tool.jar>

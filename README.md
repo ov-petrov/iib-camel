@@ -27,7 +27,7 @@ artifacts. The applications that run integrations are built separately.
 | `esql-mapstruct` | Takes ESQL and two XSDs, then generates input and output JAXB DTOs and a `@Mapper` source file. Use `--split-flow` to report routing, headers, and calls separately in `flow-report.md`. |
 
 This is a migration tool, not a replacement for IIB/ACE. It supports a
-[bounded ESQL/XMLNSC profile](docs/esql-mapstruct-profile.ru.md). The runtime does not load generated
+[bounded ESQL/XMLNSC profile](converter/docs/esql-mapstruct-profile.ru.md). The runtime does not load generated
 code automatically. Compare behavior with the original flow before migration.
 
 ## Quick start
@@ -39,7 +39,7 @@ From the repository root, with **Maven 3.9+ and JDK 25**:
 ```sh
 mvn -B -f converter/pom.xml package
 java -jar converter/cli/target/converter.jar analyze --inventory \
-  --input examples/analyze/inventory --output target/inventory
+  --input converter/examples/analyze/inventory --output target/inventory
 ```
 
 Generate a MapStruct mapper from ESQL and two XSDs:
@@ -52,8 +52,8 @@ java -jar converter/cli/target/converter.jar esql-mapstruct \
   --output target/esql-generated
 ```
 
-[Mapper generation and build guide](docs/esql-mapstruct-profile.ru.md) ·
-[Analysis examples](examples/analyze/README.ru.md)
+[Mapper generation and build guide](converter/docs/esql-mapstruct-profile.ru.md) ·
+[Analysis examples](converter/examples/analyze/README.ru.md)
 
 ## Project layout
 

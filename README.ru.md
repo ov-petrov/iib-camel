@@ -26,7 +26,7 @@
 | `convert` | Генерирует Camel XML, Java-обработчики для поддерживаемых конструкций и отчёт с ограничениями. |
 | `esql-mapstruct` | Принимает ESQL и две XSD, генерирует входные и выходные JAXB DTO и исходник `@Mapper`. `--split-flow` выносит выходы, заголовки и вызовы в отдельный `flow-report.md`. |
 
-Это инструмент миграции, а не замена IIB/ACE. Поддерживается [ограниченный профиль ESQL/XMLNSC](docs/esql-mapstruct-profile.ru.md).
+Это инструмент миграции, а не замена IIB/ACE. Поддерживается [ограниченный профиль ESQL/XMLNSC](converter/docs/esql-mapstruct-profile.ru.md).
 Сгенерированный код не загружается в runtime автоматически. Поведение нужно сверять с исходным потоком перед переносом.
 
 ## Быстрый старт
@@ -38,7 +38,7 @@
 ```sh
 mvn -B -f converter/pom.xml package
 java -jar converter/cli/target/converter.jar analyze --inventory \
-  --input examples/analyze/inventory --output target/inventory
+  --input converter/examples/analyze/inventory --output target/inventory
 ```
 
 Пример генерации MapStruct-маппера из ESQL и двух XSD:
@@ -51,8 +51,8 @@ java -jar converter/cli/target/converter.jar esql-mapstruct \
   --output target/esql-generated
 ```
 
-[Руководство по генерации и сборке маппера](docs/esql-mapstruct-profile.ru.md) ·
-[Примеры анализа](examples/analyze/README.ru.md)
+[Руководство по генерации и сборке маппера](converter/docs/esql-mapstruct-profile.ru.md) ·
+[Примеры анализа](converter/examples/analyze/README.ru.md)
 
 ## Карта проекта
 

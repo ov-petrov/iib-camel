@@ -101,5 +101,11 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      - name: Verify converter from an isolated copy
+        run: |
+          set -euo pipefail
+          isolated="$(mktemp -d)"
+          git archive HEAD converter | tar -xf - -C "$isolated"
+          mvn -B -f "$isolated/converter/pom.xml" verify
       - name: Verify converter and compatibility tests
         run: mvn -B -f pom.xml -pl converter/cli,compatibility-tests/legacy-runtime -am verify

@@ -15,4 +15,4 @@
 
 Исходники модуля также используются конвертером ESQL: API `XsdDtoModel` генерирует те же
 JAXB DTO и возвращает точные XML-пути и Java-свойства ограниченного профиля. Это не меняет
-поддержку существующего CLI `xsd-tool.jar`. [Режим ESQL + две XSD](../../docs/esql-mapstruct-profile.ru.md).
+поддержку существующего CLI `xsd-tool.jar`. [Режим ESQL + две XSD](../docs/esql-mapstruct-profile.ru.md).

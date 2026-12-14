@@ -14,20 +14,20 @@
 
 ## Подготовка
 
-Нужен JDK 25 и Maven. Из корня проекта соберите проект:
+Нужен JDK 25 и Maven. Из каталога `converter/` соберите проект:
 
 ```sh
-mvn -B -f converter/pom.xml verify
+mvn -B verify
 ```
 
-Ниже команды запускаются из корня репозитория. Результаты пишутся в игнорируемый `target/manual-analysis/`.
+Ниже команды запускаются из каталога `converter/`. Результаты пишутся в игнорируемый `target/manual-analysis/`.
 
 ## Основной запуск
 
 Сгенерировать Mermaid, AsciiDoc, Markdown-отчёты и инвентарь ESQL для всех корректных демонстрационных входов можно так:
 
 ```sh
-java -jar converter/cli/target/converter.jar analyze \
+java -jar cli/target/converter.jar analyze \
   --input examples/analyze/system \
   --output target/manual-analysis/system-lr \
   --format all --orientation LR
@@ -42,7 +42,7 @@ java -jar converter/cli/target/converter.jar analyze \
 Чтобы получить только Markdown-диаграмму в направлении сверху вниз:
 
 ```sh
-java -jar converter/cli/target/converter.jar analyze \
+java -jar cli/target/converter.jar analyze \
   --input examples/analyze/system/OrderIntake.msgflow \
   --output target/manual-analysis/order-tb \
   --format .md --orientation TB
@@ -55,7 +55,7 @@ java -jar converter/cli/target/converter.jar analyze \
 Одиночный ESQL-файл является допустимым входом:
 
 ```sh
-java -jar converter/cli/target/converter.jar analyze \
+java -jar cli/target/converter.jar analyze \
   --input examples/analyze/system/OrderModules.esql \
   --output target/manual-analysis/esql \
   --format md
@@ -66,7 +66,7 @@ java -jar converter/cli/target/converter.jar analyze \
 Обработать папку с негативными примерами, продолжая после ошибок:
 
 ```sh
-java -jar converter/cli/target/converter.jar analyze \
+java -jar cli/target/converter.jar analyze \
   --input examples/analyze/negative \
   --output target/manual-analysis/negative \
   --format all
@@ -77,7 +77,7 @@ java -jar converter/cli/target/converter.jar analyze \
 В смешанном каталоге примеров тоже есть ошибки, поэтому ожидается **2**:
 
 ```sh
-java -jar converter/cli/target/converter.jar analyze \
+java -jar cli/target/converter.jar analyze \
   --input examples/analyze \
   --output target/manual-analysis/mixed \
   --format all
@@ -92,7 +92,7 @@ java -jar converter/cli/target/converter.jar analyze \
 ## Границы семантической проверки
 
 ```sh
-java -jar converter/cli/target/converter.jar analyze \
+java -jar cli/target/converter.jar analyze \
   --input examples/analyze/semantic-limits \
   --output target/manual-analysis/semantic-limits --format all
 ```
@@ -102,8 +102,8 @@ java -jar converter/cli/target/converter.jar analyze \
 ## Существующий тестовый корпус
 
 ```sh
-java -jar converter/cli/target/converter.jar analyze \
-  --input converter/cli/src/test/resources/corpus \
+java -jar cli/target/converter.jar analyze \
+  --input cli/src/test/resources/corpus \
   --output target/manual-analysis/corpus --format all
 ```
 
@@ -118,11 +118,11 @@ java -jar converter/cli/target/converter.jar analyze \
 Проверка защиты от перезаписи:
 
 ```sh
-java -jar converter/cli/target/converter.jar analyze \
+java -jar cli/target/converter.jar analyze \
   --input examples/analyze/system/OrderIntake.msgflow \
   --output target/manual-analysis/overwrite-check --format md
 printf '\nmanual edit\n' >> target/manual-analysis/overwrite-check/OrderIntake.md
-java -jar converter/cli/target/converter.jar analyze \
+java -jar cli/target/converter.jar analyze \
   --input examples/analyze/system/OrderIntake.msgflow \
   --output target/manual-analysis/overwrite-check --format md
 ```

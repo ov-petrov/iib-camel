@@ -3,8 +3,8 @@
 Нейтральный синтетический проект для режима `analyze --inventory`. Все файлы созданы для тестирования инструмента.
 
 ```sh
-mvn -B -f converter/pom.xml package
-java -jar converter/cli/target/converter.jar analyze --inventory \
+mvn -B package
+java -jar cli/target/converter.jar analyze --inventory \
   --input examples/analyze/inventory --output output/inventory
 ```
 

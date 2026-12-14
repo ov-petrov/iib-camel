@@ -1,28 +1,31 @@
 # CLI-конвертер IIB → Camel / Java
 
-[English](README.md) · [Корневой README](../README.ru.md)
+[English](README.md)
 
-Все три Maven-модуля конвертера находятся здесь:
+Каталог `converter/` можно скопировать целиком и собирать как отдельный Maven-проект:
+корневой POM этого каталога не наследует POM репозитория или Spring Boot. Версии зависимостей
+задаёт Spring Boot BOM, а подмодули наследуют общие настройки только из локального `pom.xml`.
 
-| Модуль | Назначение |
+| Каталог | Назначение |
 | --- | --- |
 | [core](core/) | Разбор ESQL, модель XML-маппинга и анализ выходов Compute. |
 | [xsd-tool](xsd-tool/README.ru.md) | JAXB DTO и метаданные полей из XSD; есть отдельный CLI для генерации DTO и примеров XML. |
 | [cli](cli/) | Команды `analyze`, `convert` и `esql-mapstruct`. |
+| [examples](examples/) | Синтетические потоки, ручные привязки MapStruct и схемы для примеров. |
 
 ### Собрать и запустить
 
-Из корня репозитория, с JDK 25:
+Из каталога `converter/`, с JDK 25 и Maven 3.9+:
 
 ```bash
-mvn -B -f converter/pom.xml verify
-java -jar converter/cli/target/converter.jar --help
+mvn -B verify
+java -jar cli/target/converter.jar analyze --inventory \
+  --input examples/analyze/inventory --output target/inventory
 ```
 
-Эта сборка не запускает сборку `runtime`, `runtime-lite` или `compatibility-tests`.
-Готовый `converter.jar` содержит зависимости и запускается отдельно от репозитория.
-Сам `xsd-tool` можно [собрать отдельно на JDK 21](xsd-tool/USAGE.ru.md).
+Готовый `cli/target/converter.jar` содержит зависимости и запускается отдельно от проекта.
+Сам `xsd-tool` можно [собрать на JDK 21](xsd-tool/USAGE.ru.md).
 
-- [ESQL + две XSD → DTO, MapStruct и отчёт](../docs/esql-mapstruct-profile.ru.md)
-- [Примеры команды analyze](../examples/analyze/README.ru.md)
-- [Проверки совместимости с legacy-runtime](../compatibility-tests/README.ru.md)
+- [ESQL + две XSD → DTO, MapStruct и отчёт](docs/esql-mapstruct-profile.ru.md)
+- [Примеры команды analyze](examples/analyze/README.ru.md)
+- [Лицензия](legal/apache-2.0.txt) · [Уведомления об авторских правах](legal/attribution.txt)

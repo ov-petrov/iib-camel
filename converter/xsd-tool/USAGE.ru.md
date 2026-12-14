@@ -1,19 +1,19 @@
 # Инструкция по использованию xsd-tool
 
-Требуются JDK 21 и Maven 3.9+. Команды сборки ниже выполняются в Windows PowerShell из корня репозитория.
+Требуются JDK 21 и Maven 3.9+. Команды сборки ниже выполняются в Windows PowerShell из каталога `converter/`.
 
 ## 1. Собрать инструмент
 
 ```powershell
-mvn -B -f .\converter\xsd-tool\pom.xml clean package
+mvn -B -f .\xsd-tool\pom.xml clean package
 ```
 
-Готовый исполняемый файл находится в `converter\xsd-tool\target\xsd-tool.jar`. Скопируйте его в рабочий каталог
+Готовый исполняемый файл находится в `xsd-tool\target\xsd-tool.jar`. Скопируйте его в рабочий каталог
 и создайте рядом `input` и `output`.
 
 ```powershell
 New-Item -ItemType Directory -Force -Path .\.private\xsd-work\input, .\.private\xsd-work\output
-Copy-Item .\converter\xsd-tool\target\xsd-tool.jar .\.private\xsd-work\xsd-tool.jar
+Copy-Item .\xsd-tool\target\xsd-tool.jar .\.private\xsd-work\xsd-tool.jar
 ```
 
 Поместите входные XSD непосредственно в `input`. Зависимые схемы можно расположить во вложенных каталогах и подключать
@@ -21,8 +21,8 @@ Copy-Item .\converter\xsd-tool\target\xsd-tool.jar .\.private\xsd-work\xsd-tool.
 Пробелы в `schemaLocation` кодируйте как `%20`. Для пробного запуска можно скопировать две синтетические схемы.
 
 ```powershell
-Copy-Item .\runtime-lite\src\test\resources\xml\xsd-tool\payment.xsd .\.private\xsd-work\input\
-Copy-Item .\runtime-lite\src\test\resources\xml\service\sample.xsd .\.private\xsd-work\input\
+Copy-Item .\examples\xsd\payment.xsd .\.private\xsd-work\input\
+Copy-Item .\examples\xsd\sample.xsd .\.private\xsd-work\input\
 ```
 
 ## 2. Запустить пакетную генерацию
@@ -63,8 +63,8 @@ java -jar .\.private\xsd-work\xsd-tool.jar --input .\.private\xsd-work\input --o
 Для явного выбора отдельной XSD используйте `--xsd` и новый каталог `--out`. Например, со схемой из синтетического примера репозитория:
 
 ```powershell
-java -jar .\converter\xsd-tool\target\xsd-tool.jar `
-  --xsd .\runtime-lite\src\test\resources\xml\xsd-tool\payment.xsd `
+java -jar .\xsd-tool\target\xsd-tool.jar `
+  --xsd .\examples\xsd\payment.xsd `
   --out .\.private\xsd-single `
   --package ru.petrovov.iib_camel.runtime_lite.generated.example
 ```
@@ -78,18 +78,18 @@ java -jar .\converter\xsd-tool\target\xsd-tool.jar `
 
 Если выбранный XML не проходит валидацию, команда выводит причину. Чтобы получить только Java-исходники, используйте `--mode dto` без параметров `--root`.
 
-## 4. Скопировать DTO в нужный модуль
+## 4. Скопировать DTO в приложение (не требуется для сборки инструмента)
 
 Скопируйте содержимое `output/<имя-схемы>/dto` или `<каталог --out>/dto` для одиночного запуска в каталог
-Java-исходников нужного модуля, сохраняя структуру пакетов. Команды ниже копируют DTO из синтетической схемы,
-сгенерированные на шаге 3, в `runtime-lite/src/main/java`. Для проверки документа из кода ниже скопируйте также
-XSD в `src/main/resources/schemas/example/payment.xsd` целевого модуля. Maven включит схему в classpath приложения.
+Java-исходников нужного модуля, сохраняя структуру пакетов. Для проверки XML добавьте схему в `src/main/resources/schemas/example/payment.xsd` целевого приложения.
+Maven включит её в classpath. Ниже пример для существующего приложения `runtime-lite`
+в полном репозитории. Запускайте команды из каталога `converter/`.
 
 ```powershell
-Copy-Item -Path .\.private\xsd-single\dto\* -Destination .\runtime-lite\src\main\java -Recurse
-New-Item -ItemType Directory -Force -Path .\runtime-lite\src\main\resources\schemas\example
-Copy-Item .\runtime-lite\src\test\resources\xml\xsd-tool\payment.xsd .\runtime-lite\src\main\resources\schemas\example\
-mvn -B -f .\runtime-lite\pom.xml clean package
+Copy-Item -Path .\.private\xsd-single\dto\* -Destination ..\runtime-lite\src\main\java -Recurse
+New-Item -ItemType Directory -Force -Path ..\runtime-lite\src\main\resources\schemas\example
+Copy-Item .\examples\xsd\payment.xsd ..\runtime-lite\src\main\resources\schemas\example\
+mvn -B -f ..\runtime-lite\pom.xml clean package
 ```
 
 В `runtime-lite` внедрите Spring-бин `XmlService` для чтения и записи JAXB DTO. Например, сгенерированный

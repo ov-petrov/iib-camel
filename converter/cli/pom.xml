@@ -3,23 +3,20 @@
   <modelVersion>4.0.0</modelVersion>
 
   <parent>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-parent</artifactId>
-    <version>4.1.1</version>
-    <relativePath />
+    <groupId>ru.petrovov.iib_camel</groupId>
+    <artifactId>iib-camel-converter-build</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <relativePath>../pom.xml</relativePath>
   </parent>
 
-  <groupId>ru.petrovov.iib_camel</groupId>
   <artifactId>iib-camel-converter</artifactId>
-  <version>0.0.1-SNAPSHOT</version>
 
   <name>iib-camel-converter</name>
   <description>CLI for IIB flow analysis, bounded ESQL translation and Apache Camel XML generation</description>
 
   <properties>
-    <java.version>25</java.version>
+    <maven.compiler.release>25</maven.compiler.release>
     <mapstruct.version>1.6.3</mapstruct.version>
-    <repository.root>${project.basedir}/../..</repository.root>
   </properties>
 
   <dependencies>
@@ -79,20 +76,11 @@
 
   <build>
     <finalName>converter</finalName>
-    <resources>
-      <resource>
-        <directory>src/main/resources</directory>
-      </resource>
-      <resource>
-        <directory>${repository.root}</directory>
-        <targetPath>META-INF</targetPath>
-        <includes>
-          <include>LICENSE</include>
-          <include>NOTICE</include>
-        </includes>
-      </resource>
-    </resources>
     <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-antrun-plugin</artifactId>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>

@@ -87,7 +87,7 @@ mvn -B -pl converter/cli,compatibility-tests/legacy-runtime -am verify
 
 ## Реализованный профиль
 
-В отдельной команде [`esql-mapstruct`](esql-mapstruct-profile.ru.md) реализован проход от
+В отдельной команде [`esql-mapstruct`](../converter/docs/esql-mapstruct-profile.ru.md) реализован проход от
 ограниченного XMLNSC ESQL до компилируемого Java-маппера. Оба синтетических маппинга используют
 один парсер и генератор с явными привязками DTO. Локальная сверка с целевой версией IBM
 остаётся отдельным шагом.
