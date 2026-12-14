@@ -1,0 +1,5 @@
+<c:Card xmlns:c="urn:example:card">
+  <c:Id>A1</c:Id>
+  <c:Color>gold</c:Color>
+  <c:Caption>  Red &amp; green  </c:Caption>
+</c:Card>

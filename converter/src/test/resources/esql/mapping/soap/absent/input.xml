@@ -1,0 +1,8 @@
+<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/" xmlns:x="urn:example:sample">
+  <Body>
+    <x:Sample>
+      <x:Code>B2</x:Code>
+      <x:Mode>NIGHT</x:Mode>
+    </x:Sample>
+  </Body>
+</Envelope>
