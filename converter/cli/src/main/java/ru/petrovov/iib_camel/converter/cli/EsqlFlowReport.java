@@ -49,8 +49,16 @@ final class EsqlFlowReport {
             report.append("## Ссылки на БД в исходнике\n\n");
             database.forEach(event -> entry(report, event));
         }
+        var structure = events.stream().filter(EsqlFlowReport::isStructureCandidate).toList();
+        if (!structure.isEmpty()) {
+            report.append("## Конструкции для ручной проверки\n\n")
+                    .append("Это кандидаты, найденные после сбоя разбора. Порядок исполнения и влияние ")
+                    .append("на маппинг не подтверждены.\n\n");
+            structure.forEach(event -> entry(report, event));
+        }
         report.append("## Остальные операции исходного ESQL\n\n");
-        events.stream().filter(event -> !isExit(event) && !isDatabase(event)).forEach(event -> entry(report, event));
+        events.stream().filter(event -> !isExit(event) && !isDatabase(event) && !isStructureCandidate(event))
+                .forEach(event -> entry(report, event));
         return report.toString();
     }
 
@@ -74,6 +82,10 @@ final class EsqlFlowReport {
             }
             block(report, details.toString());
         }
+    }
+
+    private static boolean isStructureCandidate(Event event) {
+        return "STRUCTURE_CANDIDATE".equals(event.kind());
     }
 
     private static boolean isDatabase(Event event) {

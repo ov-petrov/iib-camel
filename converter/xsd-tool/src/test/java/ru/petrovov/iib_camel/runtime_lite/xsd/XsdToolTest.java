@@ -7,11 +7,14 @@ import org.junit.jupiter.api.io.TempDir;
 
 import javax.tools.ToolProvider;
 import javax.xml.transform.stream.StreamSource;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -26,6 +29,28 @@ class XsdToolTest {
 
     @TempDir
     Path temporary;
+
+    @Test
+    void respectsIndependentConsoleEncodingsAndKeepsGeneratedXmlInUtf8() throws Exception {
+        Path entry = Files.writeString(temporary.resolve("entry.xsd"), """
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Образец" type="xs:string"/>
+            </xs:schema>
+            """);
+        Path output = temporary.resolve("Пример");
+        String[] args = {"--xsd", entry.toString(), "--out", output.toString(), "--mode", "xml"};
+        var stdout = new ByteArrayOutputStream();
+        var stderr = new ByteArrayOutputStream();
+        try (var out = new PrintStream(stdout, true, Charset.forName("IBM866"));
+             var err = new PrintStream(stderr, true, Charset.forName("windows-1251"))) {
+            assertEquals(0, XsdTool.commandLine(out, err).execute(args), () -> stderr.toString(err.charset()));
+            assertTrue(stdout.toString(out.charset()).contains("Пример"));
+            assertTrue(Files.readString(output.resolve("xml/Образец.xml")).contains("Образец"));
+
+            assertNotEquals(0, XsdTool.commandLine(out, err).execute(args));
+            assertTrue(stderr.toString(err.charset()).contains("Пример"));
+        }
+    }
 
     @Test
     void generatesValidatedSamplesAndCompilableJakartaDtoFromLocalSchemaGraph() throws Exception {

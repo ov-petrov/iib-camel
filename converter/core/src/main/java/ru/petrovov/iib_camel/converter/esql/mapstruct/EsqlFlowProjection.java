@@ -56,23 +56,35 @@ public final class EsqlFlowProjection {
     }
 
     public static Result review(String source) {
-        var analysis = new EsqlFlowProjection(Objects.requireNonNull(source, "source"));
-        var database = EsqlDatabaseInventory.scan(source, analysis.tokens);
+        EsqlFlowProjection analysis;
+        try {
+            analysis = new EsqlFlowProjection(Objects.requireNonNull(source, "source"));
+        } catch (EsqlFlowTokens.Failure e) {
+            var prefix = new EsqlFlowProjection(source.substring(0, e.location().start()));
+            return prefix.inventory(e, "Ошибка чтения ESQL. Проверена только часть до указанной позиции.");
+        }
         try {
             var result = analysis.project();
+            var database = EsqlDatabaseInventory.scan(source, analysis.tokens);
             var events = new ArrayList<>(result.events());
             events.addAll(database);
             boolean databaseWrite = database.stream().anyMatch(event -> "DB_WRITE".equals(event.kind()));
             return new Result(databaseWrite ? null : result.payload(), events);
-        } catch (IllegalArgumentException e) {
-            var candidates = new ArrayList<Event>();
-            var location = analysis.token(analysis.index);
-            candidates.add(new Event("UNSAFE", location.line(), location.column(), e.getMessage(), List.of(),
-                    "Структурный разбор прерван. Ниже только кандидаты, а не доказанные пути выполнения."));
-            candidates.addAll(EsqlExitInventory.scan(source, analysis.tokens, 0, analysis.tokens.size() - 1, false));
-            candidates.addAll(database);
-            return new Result(null, candidates);
+        } catch (EsqlFlowTokens.Failure e) {
+            return analysis.inventory(e, "Полный структурный разбор невозможен. Выполнен обзор всего файла.");
         }
+    }
+
+    private Result inventory(EsqlFlowTokens.Failure failure, String reason) {
+        var candidates = new ArrayList<Event>();
+        var location = failure.location();
+        candidates.add(new Event("UNSAFE", location.line(), location.column(), failure.getMessage(), List.of(),
+                reason + " Кандидаты не подтверждают условия и достижимость. "
+                        + "Маппер не создан, чтобы не потерять часть преобразования."));
+        candidates.addAll(EsqlStructureInventory.scan(source, tokens, this::headerOperation));
+        candidates.addAll(EsqlExitInventory.scan(source, tokens, 0, tokens.size() - 1, false));
+        candidates.addAll(EsqlDatabaseInventory.scan(source, tokens));
+        return new Result(null, candidates);
     }
 
     private Result project() {
@@ -476,7 +488,9 @@ public final class EsqlFlowProjection {
 
     private void expect(String... words) {
         if (!at(words)) {
-            throw token(index).error("expected " + String.join(" ", words));
+            String actual = token(index).text();
+            String found = actual.matches("[A-Za-z_][A-Za-z_0-9]*") ? ", found " + actual : "";
+            throw token(index).error("expected " + String.join(" ", words) + found);
         }
         index += words.length;
     }

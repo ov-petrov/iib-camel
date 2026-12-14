@@ -29,3 +29,14 @@ java -jar cli/target/converter.jar analyze --inventory \
 - [ESQL + две XSD → DTO, MapStruct и отчёт](docs/esql-mapstruct-profile.ru.md)
 - [Примеры команды analyze](examples/analyze/README.ru.md)
 - [Лицензия](legal/apache-2.0.txt) · [Уведомления об авторских правах](legal/attribution.txt)
+
+### Кириллица в консоли Windows
+
+CLI использует кодировки стандартных потоков JVM (для вывода и ошибок отдельно).
+Файлы отчётов и исходники остаются в UTF-8. Если терминал и настроенная кодировка JVM
+не совпадают, в `cmd.exe` можно переключить консоль на UTF-8 перед запуском:
+
+```bat
+chcp 65001
+java -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -jar cli\target\converter.jar --help
+```

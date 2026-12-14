@@ -7,8 +7,21 @@ final class EsqlFlowTokens {
 
     record Token(String text, int start, int end, int line, int column) {
 
-        IllegalArgumentException error(String reason) {
-            return new IllegalArgumentException("ESQL %d:%d: %s".formatted(line, column, reason));
+        Failure error(String reason) {
+            return new Failure(this, reason);
+        }
+    }
+
+    static final class Failure extends IllegalArgumentException {
+        private final Token location;
+
+        Failure(Token location, String reason) {
+            super("ESQL %d:%d: %s".formatted(location.line(), location.column(), reason));
+            this.location = location;
+        }
+
+        Token location() {
+            return location;
         }
     }
 

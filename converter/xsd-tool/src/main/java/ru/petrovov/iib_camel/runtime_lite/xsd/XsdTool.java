@@ -12,6 +12,8 @@ import javax.xml.XMLConstants;
 import javax.xml.namespace.QName;
 import javax.xml.transform.stream.StreamSource;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.io.PrintWriter;
 import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -61,7 +63,13 @@ public final class XsdTool implements Callable<Integer> {
     }
 
     static CommandLine commandLine() {
+        return commandLine(System.out, System.err);
+    }
+
+    static CommandLine commandLine(PrintStream out, PrintStream err) {
         return new CommandLine(new XsdTool()).setCaseInsensitiveEnumValuesAllowed(true)
+            .setOut(new PrintWriter(out, true, out.charset()))
+            .setErr(new PrintWriter(err, true, err.charset()))
             .setExecutionExceptionHandler((failure, command, result) -> {
                 command.getErr().println(failure.getMessage());
                 return command.getCommandSpec().exitCodeOnExecutionException();
