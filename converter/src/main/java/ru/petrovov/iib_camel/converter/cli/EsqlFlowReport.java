@@ -8,8 +8,6 @@ import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowProjection.Event;
 final class EsqlFlowReport {
 
     private static final Pattern BACKTICKS = Pattern.compile("`+");
-    private static final Pattern RETURN_TRUE = Pattern.compile("(?is)^RETURN\\s+TRUE\\s*;$");
-    private static final Pattern RETURN_FALSE = Pattern.compile("(?is)^RETURN\\s+FALSE\\s*;$");
 
     private EsqlFlowReport() {
     }
@@ -48,22 +46,21 @@ final class EsqlFlowReport {
     }
 
     private static boolean isExit(Event event) {
-        return "EXIT".equals(event.kind()) || "RETURN".equals(event.kind());
+        return switch (event.kind()) {
+            case "EXIT", "RETURN", "EXCEPTION", "FALLTHROUGH", "ROUTINE_CANDIDATE", "CANDIDATE" -> true;
+            default -> false;
+        };
     }
 
     private static void entry(StringBuilder report, Event event) {
         report.append("### ").append(event.kind()).append(" · ").append(event.line()).append(':')
                 .append(event.column()).append("\n\n");
         var statement = event.statement().strip();
-        if ("RETURN".equals(event.kind())) {
-            if (RETURN_TRUE.matcher(statement).matches()) {
-                report.append("Неявный выход через терминал `out`.\n\n");
-            } else if (RETURN_FALSE.matcher(statement).matches()) {
-                report.append("Неявного выхода через терминал `out` нет.\n\n");
-            }
+        if (!event.detail().isEmpty()) {
+            report.append(event.detail()).append("\n\n");
         }
         if (event.conditions().isEmpty()) {
-            report.append("Без условия.\n\n");
+            report.append(event.kind().endsWith("CANDIDATE") ? "Условие не определено.\n\n" : "Без условия.\n\n");
         } else {
             report.append("Условие:\n\n");
             block(report, String.join("\nAND ", event.conditions()));

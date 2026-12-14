@@ -184,6 +184,158 @@ class EsqlFlowProjectionTest {
         assertTrue(failure.getMessage().contains("ESQL "));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"FALSE", "NULL", "UNKNOWN", "((FALSE))", "/* comment */ NULL"})
+    void distinguishesStopFromImplicitOut(String written) {
+        var result = project("SET OutputRoot.XMLNSC.Card.Id = 'x'; RETURN " + written + ";");
+        assertNotNull(result.payload());
+        assertTrue(events(result, "RETURN").getFirst().detail().contains("выхода через терминал `out` нет"));
+        assertEquals(1, EsqlMapStructParser.parse(result.payload(), true).statements().size());
+    }
+
+    @Test
+    void reportsImplicitOutForTrueAndConditionalOutForExpression() {
+        var immediate = project("SET OutputRoot.XMLNSC.Card.Id = 'x'; RETURN /* comment */ ((TRUE));");
+        assertTrue(events(immediate, "RETURN").getFirst().detail().contains("Неявный выход через терминал"));
+        var evaluated = project("SET OutputRoot.XMLNSC.Card.Id = 'x'; RETURN ShouldSend();");
+        assertTrue(events(evaluated, "RETURN").getFirst().detail().contains("только если выражение вернёт TRUE"));
+        assertEquals(1, EsqlMapStructParser.parse(evaluated.payload(), true).statements().size());
+    }
+
+    @Test
+    void reportsMissingAndBareReturnWithoutClaimingSuccessfulMapping() {
+        var bare = project("SET OutputRoot.XMLNSC.Card.Id = 'x'; RETURN;");
+        assertNull(bare.payload());
+        assertTrue(events(bare, "RETURN").getFirst().detail().contains("BIP2912"));
+        var absent = project("IF Check() THEN RETURN FALSE; END IF; SET OutputRoot.XMLNSC.Card.Id = 'x';");
+        assertNull(absent.payload());
+        assertEquals(List.of("NOT TRUE (Check())"), events(absent, "FALLTHROUGH").getFirst().conditions());
+    }
+
+    @Test
+    void distinguishesGuardedExceptionFromRemainingMappingAndNeverAssumesFailureTerminal() {
+        var result = project("""
+                IF EXISTS(InputRoot.SOAP.Body.Fault[]) THEN
+                  THROW USER EXCEPTION VALUES('fault');
+                END IF;
+                SET OutputRoot.XMLNSC.Card.Id = 'x';
+                RETURN Check();
+                """);
+        assertNotNull(result.payload());
+        var exception = events(result, "EXCEPTION").getFirst();
+        assertEquals(List.of("EXISTS(InputRoot.SOAP.Body.Fault[])"), exception.conditions());
+        assertTrue(exception.detail().contains("зависит от обработчиков"));
+        assertEquals(List.of("NOT TRUE (EXISTS(InputRoot.SOAP.Body.Fault[]))"),
+                events(result, "RETURN").getFirst().conditions());
+        assertEquals(1, EsqlMapStructParser.parse(result.payload(), true).statements().size());
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(value = {
+            "PROPAGATE; | терминал `out`",
+            "PROPAGATE TO TERMINAL -1; | терминал `failure`",
+            "PROPAGATE TO TERMINAL 0; | терминал `out`",
+            "PROPAGATE TO TERMINAL 1; | терминал `out1`",
+            "PROPAGATE TO TERMINAL 2; | терминал `out2`",
+            "PROPAGATE TO TERMINAL 3; | терминал `out3`",
+            "PROPAGATE TO TERMINAL (4) DELETE NONE; | терминал `out4`",
+            "PROPAGATE TO TERMINAL -2; | не отправляется",
+            "PROPAGATE TO TERMINAL 'nowhere'; | не отправляется",
+            "PROPAGATE TO TERMINAL 'failure'; | терминал `failure`",
+            "PROPAGATE TO TERMINAL Environment.Route; | Динамическое назначение",
+            "PROPAGATE TO LABEL 'later'; | Переход к Label",
+            "PROPAGATE TO LABEL Environment.Label; | Динамический Label"
+    }, delimiter = '|', quoteCharacter = '~')
+    void resolvesDocumentedLiteralTerminalsWithoutGuessingDynamicOnes(String route, String meaning) {
+        var result = project(route + " SET OutputRoot.XMLNSC.Card.Id = 'x'; RETURN TRUE;");
+        assertNotNull(result.payload());
+        assertTrue(events(result, "EXIT").getFirst().detail().contains(meaning), () -> result.events().toString());
+    }
+
+    @Test
+    void doesNotCountProvableNoSendWithDeleteNoneAsAnOutputPhase() {
+        var result = project("""
+                SET OutputRoot.XMLNSC.Card.Id = 'x';
+                PROPAGATE TO TERMINAL 'nowhere' DELETE NONE;
+                SET OutputRoot.XMLNSC.Card.Id = 'y';
+                RETURN TRUE;
+                """);
+        assertNotNull(result.payload());
+        assertEquals(2, EsqlMapStructParser.parse(result.payload(), true).statements().size());
+    }
+
+    @Test
+    void invalidStaticTargetsAreNotTreatedAsSuccessfulDispatch() {
+        var result = project("PROPAGATE TO TERMINAL 'Out1'; SET OutputRoot.XMLNSC.Card.Id = 'x'; RETURN TRUE;");
+        assertNull(result.payload());
+        assertTrue(events(result, "EXIT").getFirst().detail().contains("вне документированного набора"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EXIT", "CONTINUE"})
+    void fallsBackToCandidateInventoryWhenHandlerCanChangeControlFlow(String handler) {
+        String body = """
+                DECLARE %s HANDLER FOR SQLSTATE LIKE 'U%%'
+                  BEGIN
+                    RESIGNAL;
+                  END;
+                IF Check() THEN THROW USER EXCEPTION VALUES('exception'); END IF;
+                RETURN NULL;
+                """.formatted(handler);
+        var result = EsqlFlowProjection.review("CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN\n"
+                + body + "END; END MODULE;");
+        assertNull(result.payload());
+        var candidates = events(result, "CANDIDATE");
+        assertEquals(4, candidates.size());
+        assertTrue(candidates.getFirst().statement().contains(handler + " HANDLER"));
+        assertTrue(candidates.get(1).statement().contains("RESIGNAL"));
+        assertTrue(candidates.get(2).statement().contains("THROW USER EXCEPTION"));
+        assertEquals("RETURN NULL;", candidates.getLast().statement());
+    }
+
+    @Test
+    void identifiesLocalBlockJumpsAsNonTerminalCandidatesAndKeepsQuotedKeywordsOut() {
+        var result = EsqlFlowProjection.review("""
+                CREATE COMPUTE MODULE Demo
+                CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  again: LOOP
+                    IF Check() THEN ITERATE again; END IF;
+                    LEAVE again;
+                  END LOOP again;
+                  -- THROW USER EXCEPTION;
+                  SET OutputRoot.XMLNSC.Card.Id = 'PROPAGATE; RETURN;';
+                  RETURN TRUE;
+                END; END MODULE;
+                """);
+        assertNull(result.payload());
+        var candidates = events(result, "CANDIDATE");
+        assertEquals(List.of("ITERATE again;", "LEAVE again;", "RETURN TRUE;"),
+                candidates.stream().map(Event::statement).toList());
+        assertTrue(candidates.getFirst().detail().contains("не терминал узла"));
+    }
+
+    @Test
+    void routineReturnIsNotConfusedWithMainReturn() {
+        var result = EsqlFlowProjection.project("""
+                CREATE COMPUTE MODULE Demo
+                CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  CALL EmitOther();
+                  SET OutputRoot.XMLNSC.Card.Id = 'x';
+                  RETURN TRUE;
+                END;
+                CREATE PROCEDURE EmitOther() BEGIN
+                  PROPAGATE TO LABEL 'other';
+                  RETURN;
+                END;
+                END MODULE;
+                """);
+        assertNotNull(result.payload());
+        assertEquals(1, events(result, "RETURN").size());
+        var candidates = events(result, "ROUTINE_CANDIDATE");
+        assertEquals(List.of("PROPAGATE TO LABEL 'other';", "RETURN;"), candidates.stream().map(Event::statement).toList());
+        assertTrue(candidates.getLast().detail().contains("вызывающему ESQL"));
+    }
+
     private static Result project(String body) {
         return EsqlFlowProjection.project("CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN\n"
                 + body + "\nEND; END MODULE;");

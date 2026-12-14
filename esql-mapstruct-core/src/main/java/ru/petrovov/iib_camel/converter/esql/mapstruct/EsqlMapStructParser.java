@@ -95,11 +95,13 @@ public final class EsqlMapStructParser {
                 declaration(true);
             }
             List<Statement> statements = statements(0, true);
-            expect("RETURN");
-            if (!payloadMode || !accept("FALSE")) {
-                expect("TRUE");
+            if (!payloadMode || current.is("RETURN")) {
+                expect("RETURN");
+                if (!payloadMode || !accept("FALSE")) {
+                    expect("TRUE");
+                }
+                expect(Kind.SEMICOLON, "';'");
             }
-            expect(Kind.SEMICOLON, "';'");
             expect("END");
             expect(Kind.SEMICOLON, "';'");
             expect("END");

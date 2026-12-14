@@ -16,9 +16,14 @@ public final class EsqlFlowProjection {
         }
     }
 
-    public record Event(String kind, int line, int column, String statement, List<String> conditions) {
+    public record Event(String kind, int line, int column, String statement, List<String> conditions,
+                        String detail) {
         public Event {
             conditions = List.copyOf(conditions);
+        }
+
+        public Event(String kind, int line, int column, String statement, List<String> conditions) {
+            this(kind, line, column, statement, conditions, "");
         }
     }
 
@@ -50,6 +55,20 @@ public final class EsqlFlowProjection {
         return new EsqlFlowProjection(Objects.requireNonNull(source, "source")).project();
     }
 
+    public static Result review(String source) {
+        var analysis = new EsqlFlowProjection(Objects.requireNonNull(source, "source"));
+        try {
+            return analysis.project();
+        } catch (IllegalArgumentException e) {
+            var candidates = new ArrayList<Event>();
+            var location = analysis.token(analysis.index);
+            candidates.add(new Event("UNSAFE", location.line(), location.column(), e.getMessage(), List.of(),
+                    "Структурный разбор прерван. Ниже только кандидаты, а не доказанные пути выполнения."));
+            candidates.addAll(EsqlExitInventory.scan(source, analysis.tokens, 0, analysis.tokens.size() - 1, false));
+            return new Result(null, candidates);
+        }
+    }
+
     private Result project() {
         if (at("BROKER", "SCHEMA")) {
             int start = index;
@@ -77,7 +96,13 @@ public final class EsqlFlowProjection {
                 }
                 main = true;
                 expect("CREATE", "FUNCTION", "Main", "(", ")", "RETURNS", "BOOLEAN", "BEGIN");
-                block(List.of(), 0);
+                var continuation = block(List.of(), 0);
+                if (continuation != null) {
+                    var end = token(index);
+                    events.add(new Event("FALLTHROUGH", end.line(), end.column(), "END", continuation,
+                            "Из Main можно дойти до конца без явного RETURN. Проверьте этот путь в IIB/ACE."));
+                    unsafe = true;
+                }
                 expect("END", ";");
             } else if (at("CREATE", "FUNCTION") || at("CREATE", "PROCEDURE")) {
                 routine();
@@ -117,7 +142,7 @@ public final class EsqlFlowProjection {
         if (at(";")) {
             index++;
         } else {
-            index++;
+            int body = index++;
             int depth = 1;
             while (depth > 0) {
                 if (at("BEGIN")) {
@@ -127,6 +152,7 @@ public final class EsqlFlowProjection {
                 }
                 step();
             }
+            events.addAll(EsqlExitInventory.scan(source, tokens, body + 1, index - 1, true));
             expect(";");
         }
         erase(start, index);
@@ -138,7 +164,7 @@ public final class EsqlFlowProjection {
         }
         while (!at("END") && !at("ELSE") && !at("ELSEIF")) {
             if (guards == null) {
-                throw token(index).error("unreachable statement after RETURN");
+                throw token(index).error("unreachable statement after an exit");
             }
             if (at("IF")) {
                 guards = branch(guards, depth);
@@ -146,16 +172,29 @@ public final class EsqlFlowProjection {
                 loop(guards, depth);
             } else {
                 int start = index;
+                if (containsOpaqueControl(start)) {
+                    throw token(index).error("manual analysis required for " + token(index).text());
+                }
                 statementEnd();
                 if (matches(start, "RETURN")) {
-                    if (matches(start, "RETURN", "TRUE")) {
+                    var outcome = EsqlExitSemantics.returned(tokens.subList(start, index));
+                    if (outcome.maySend()) {
                         noteClearedPayload(start, guards);
                     }
-                    event("RETURN", start, text(start, index), guards);
+                    event("RETURN", start, text(start, index), guards, outcome.detail());
+                    unsafe |= !outcome.valid();
                     if (depth > 0) {
-                        sentPayload |= writes > 0 && !matches(start, "RETURN", "FALSE", ";");
+                        sentPayload |= writes > 0 && outcome.maySend();
+                    }
+                    if (depth > 0 || !(matches(start, "RETURN", "TRUE", ";")
+                            || matches(start, "RETURN", "FALSE", ";"))) {
                         erase(start, index);
                     }
+                    guards = null;
+                } else if (matches(start, "THROW")) {
+                    event("EXCEPTION", start, text(start, index), guards,
+                            "Исключение. Итоговый путь зависит от обработчиков, Failure и связей .msgflow.");
+                    erase(start, index);
                     guards = null;
                 } else {
                     statement(start, guards, depth);
@@ -163,6 +202,14 @@ public final class EsqlFlowProjection {
             }
         }
         return guards;
+    }
+
+    private boolean containsOpaqueControl(int start) {
+        return (matches(start, "DECLARE") && (matches(start + 1, "EXIT", "HANDLER")
+                || matches(start + 1, "CONTINUE", "HANDLER")))
+                || Set.of("BEGIN", "CASE", "LOOP", "REPEAT", "FOR", "LEAVE", "ITERATE", "RESIGNAL", "EVAL")
+                        .contains(token(start).text().toUpperCase(java.util.Locale.ROOT))
+                || matches(start + 1, ":");
     }
 
     private void loop(List<String> guards, int depth) {
@@ -174,7 +221,7 @@ public final class EsqlFlowProjection {
         var successor = block(bodyGuards, depth + 1);
         expect("END", "WHILE", ";");
         if (writes != previousWrites || !bodyGuards.equals(successor)) {
-            reject(start, "Loop contains payload writes or RETURN", guards);
+            reject(start, "Loop contains payload writes or an abrupt exit", guards);
         }
         erase(start, index);
     }
@@ -233,7 +280,7 @@ public final class EsqlFlowProjection {
             erase(start, alternate);
             erase(end, index);
         } else if (returns) {
-            reject(start, "RETURN in a payload branch requires separate routing", guards);
+            reject(start, "Abrupt exit in a payload branch requires separate routing", guards);
         }
         if (!returns) {
             return guards;
@@ -256,15 +303,21 @@ public final class EsqlFlowProjection {
         } else if (matches(start, "CALL")) {
             remove("CALL", start, guards);
         } else if (matches(start, "PROPAGATE")) {
-            noteClearedPayload(start, guards);
-            sentPayload |= writes > 0;
-            if (!contains(start, "DELETE", "NONE")) {
+            var outcome = EsqlExitSemantics.propagation(tokens.subList(start, index));
+            boolean retain = contains(start, "DELETE", "NONE");
+            if (outcome.maySend()) {
+                noteClearedPayload(start, guards);
+            }
+            sentPayload |= writes > 0 && (outcome.maySend() || !retain);
+            if (!retain) {
                 mayHaveClearedPayload |= writes > 0;
-                if (depth == 0) {
+                if (depth == 0 && outcome.maySend()) {
                     passthrough = false;
                 }
             }
-            remove("EXIT", start, guards);
+            unsafe |= !outcome.valid();
+            event("EXIT", start, text(start, index), guards, outcome.detail());
+            erase(start, index);
         } else if (matches(start, "SET", "OutputRoot", ".", "XMLNSC", "=", "InputRoot", ".", "XMLNSC", ";")
                 || matches(start, "SET", "OutputRoot", "=", "InputRoot", ";")) {
             if (writes > 0) {
@@ -347,7 +400,7 @@ public final class EsqlFlowProjection {
         int start = index;
         while (!at(";")) {
             if (index > start && !matches(index - 1, ".") && !matches(index - 1, ":")
-                    && (at("SET") || at("PROPAGATE") || at("CALL") || at("RETURN"))) {
+                    && (at("SET") || at("PROPAGATE") || at("CALL") || at("RETURN") || at("THROW") || at("RESIGNAL"))) {
                 throw token(index).error("missing ';' before " + token(index).text());
             }
             step();
@@ -366,8 +419,12 @@ public final class EsqlFlowProjection {
     }
 
     private void event(String kind, int start, String statement, List<String> guards) {
+        event(kind, start, statement, guards, "");
+    }
+
+    private void event(String kind, int start, String statement, List<String> guards, String detail) {
         var token = token(start);
-        events.add(new Event(kind, token.line(), token.column(), statement, guards));
+        events.add(new Event(kind, token.line(), token.column(), statement, guards, detail));
     }
 
     private void erase(int start, int end) {

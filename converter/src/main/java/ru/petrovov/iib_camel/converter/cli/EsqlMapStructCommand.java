@@ -93,14 +93,14 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
         if (target.getParent() == null || Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("Output directory must not already exist: " + output);
         }
-        var projection = EsqlFlowProjection.project(esql);
+        var projection = EsqlFlowProjection.review(esql);
         var parent = Files.createDirectories(target.getParent());
         var staging = Files.createTempDirectory(parent, ".esql-split-");
         try {
             var bundle = staging.resolve("result");
             String failure = null;
             if (projection.payload() == null) {
-                failure = "Нельзя выделить один XML-маппинг. Смотрите позиции UNSAFE в отчёте.";
+                failure = "Нельзя выделить один XML-маппинг. Смотрите причины и позиции в отчёте.";
             } else {
                 try {
                     generateFromSchemas(projection.payload(), bundle, true);

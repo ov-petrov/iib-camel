@@ -341,6 +341,41 @@ class EsqlXsdMapStructEndToEndTest {
                 new Example(input, parseXml(expected.formatted("")), Map.of("Options.Label", ""))));
     }
 
+    @Test
+    void projectsNormalMappingPastAnExceptionGuardWithAComputedReturn() throws Exception {
+        var generation = stage("plain");
+        var source = Files.readString(generation.esql());
+        Files.writeString(generation.esql(), source.replace("RETURN TRUE;", "RETURN Environment.Route.Send;")
+                .replaceFirst("(?m)^(\\s*)IF ", "$1IF EXISTS(InputRoot.SOAP.Body.Fault[]) THEN\n"
+                        + "$1  THROW USER EXCEPTION VALUES('fault');\n$1END IF;\n$1IF "));
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var report = Files.readString(generation.output().resolve("flow-report.md"));
+        assertTrue(report.contains("EXCEPTION"), report);
+        assertTrue(report.contains("RETURN Environment.Route.Send;"), report);
+        assertTrue(report.contains("только если выражение вернёт TRUE"), report);
+        assertGeneratedMapping(generation, "plain", false, "standard", "featured");
+    }
+
+    @Test
+    void leavesAnExplicitlyIncompleteReportForOpaqueExceptionHandlers() throws Exception {
+        var generation = stage("plain");
+        Files.writeString(generation.esql(), """
+                CREATE COMPUTE MODULE Demo
+                CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE CONTINUE HANDLER FOR SQLSTATE LIKE 'U%' BEGIN
+                    RESIGNAL;
+                  END;
+                  RETURN NULL;
+                END;
+                END MODULE;
+                """);
+        var report = assertReportOnly(generation);
+        assertTrue(report.contains("CONTINUE HANDLER") && report.contains("RESIGNAL;"), report);
+        assertTrue(report.contains("Условие не определено."), report);
+        assertFalse(report.contains("Неявный выход через терминал"), report);
+    }
+
     private static Example example(String input, String expected) throws Exception {
         return new Example(parseXml(input), parseXml(expected), Map.of());
     }
