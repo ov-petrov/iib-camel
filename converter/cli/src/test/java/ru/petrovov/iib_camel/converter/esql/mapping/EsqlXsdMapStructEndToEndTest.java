@@ -312,6 +312,226 @@ class EsqlXsdMapStructEndToEndTest {
     }
 
     @Test
+    void mapsRepeatedRowsInOrderAndDoesNotCreateAnEmptyOptionalTargetContainer() throws Exception {
+        var generation = stageSources(
+                """
+                CREATE COMPUTE MODULE BuildCatalog
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        DECLARE palette REFERENCE TO InputRoot.XMLNSC.Palette;
+                        SET OutputRoot.XMLNSC.Catalog.Title = 'palette';
+                        FOR tint AS palette."Swatch-Set".Swatch[] DO
+                            CREATE LASTCHILD OF OutputRoot.XMLNSC.Catalog.Labels NAME 'Label';
+                            DECLARE lastLabel REFERENCE TO OutputRoot.XMLNSC.Catalog.Labels.Label[<];
+                            SET lastLabel.Text = tint.Text;
+                        END FOR;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """,
+                """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="Palette"><xs:complexType><xs:sequence>
+                    <xs:element name="Swatch-Set" minOccurs="0"><xs:complexType><xs:sequence>
+                      <xs:element name="Swatch" minOccurs="0" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+                        <xs:element name="Text" type="xs:string"/>
+                      </xs:sequence></xs:complexType></xs:element>
+                    </xs:sequence></xs:complexType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """,
+                """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="Catalog"><xs:complexType><xs:sequence>
+                    <xs:element name="Title" type="xs:string"/>
+                    <xs:element name="Labels" minOccurs="0"><xs:complexType><xs:sequence>
+                      <xs:element name="Label" minOccurs="0" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+                        <xs:element name="Text" type="xs:string"/>
+                      </xs:sequence></xs:complexType></xs:element>
+                    </xs:sequence></xs:complexType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """);
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Palette/>", "<Catalog><Title>palette</Title></Catalog>"),
+                example("<Palette><Swatch-Set/></Palette>", "<Catalog><Title>palette</Title></Catalog>"),
+                example("<Palette><Swatch-Set><Swatch><Text>amber</Text></Swatch></Swatch-Set></Palette>",
+                        "<Catalog><Title>palette</Title><Labels><Label><Text>amber</Text></Label></Labels></Catalog>"),
+                example("""
+                        <Palette><Swatch-Set>
+                          <Swatch><Text>plum</Text></Swatch>
+                          <Swatch><Text>lime</Text></Swatch>
+                        </Swatch-Set></Palette>
+                        """, """
+                        <Catalog><Title>palette</Title><Labels>
+                          <Label><Text>plum</Text></Label>
+                          <Label><Text>lime</Text></Label>
+                        </Labels></Catalog>
+                        """)));
+    }
+
+    @Test
+    void mapsEmptySingleAndMultipleValuesWithCardinalityAndRepeat() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE LastReading
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        DECLARE series REFERENCE TO InputRoot.XMLNSC.Series;
+                        IF CARDINALITY(series.Reading[]) = 0 THEN
+                            SET OutputRoot.XMLNSC.Summary.Latest = 'empty';
+                        ELSE
+                            DECLARE pos INTEGER 1;
+                            DECLARE total INTEGER CARDINALITY(series.Reading[]);
+                            REPEAT
+                                SET OutputRoot.XMLNSC.Summary.Latest = series.Reading[pos];
+                                IF pos = 1 THEN
+                                    SET OutputRoot.XMLNSC.Summary.First = series.Reading[pos];
+                                END IF;
+                                SET pos = pos + 1;
+                            UNTIL pos > total
+                            END REPEAT;
+                        END IF;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, readingSchema(), summarySchema());
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Series/>", "<Summary><Latest>empty</Latest></Summary>"),
+                example("<Series><Reading>7</Reading></Series>",
+                        "<Summary><Latest>7</Latest><First>7</First></Summary>"),
+                example("<Series><Reading>7</Reading><Reading>3</Reading><Reading>9</Reading></Series>",
+                        "<Summary><Latest>9</Latest><First>7</First></Summary>")));
+    }
+
+    @Test
+    void runsRepeatBodyBeforeCheckingAnInitiallyTrueUntilCondition() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE RepeatCheck
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        DECLARE series REFERENCE TO InputRoot.XMLNSC.Series;
+                        DECLARE pos INTEGER 2;
+                        DECLARE total INTEGER 1;
+                        REPEAT
+                            SET OutputRoot.XMLNSC.Summary.Latest = series.Reading[pos];
+                            SET pos = pos + 1;
+                        UNTIL pos > total
+                        END REPEAT;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, readingSchema(), summarySchema());
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Series><Reading>7</Reading><Reading>3</Reading><Reading>9</Reading></Series>",
+                        "<Summary><Latest>3</Latest></Summary>")));
+    }
+
+    @Test
+    void keepsFirstAndLastSelectorsOnTheNamedLevel() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE SelectCell
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        REPEAT
+                            SET OutputRoot.XMLNSC.Summary.Latest = InputRoot.XMLNSC.Grid.Row[<].Cell[1];
+                            SET OutputRoot.XMLNSC.Summary.First = InputRoot.XMLNSC.Grid.Row[1].Cell[<];
+                        UNTIL 1 = 1
+                        END REPEAT;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="Grid"><xs:complexType><xs:sequence>
+                    <xs:element name="Row" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+                      <xs:element name="Cell" type="xs:string" maxOccurs="unbounded"/>
+                    </xs:sequence></xs:complexType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """, summarySchema());
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(example("""
+                <Grid>
+                  <Row><Cell>north-west</Cell><Cell>north-east</Cell></Row>
+                  <Row><Cell>south-west</Cell><Cell>south-east</Cell></Row>
+                </Grid>
+                """, "<Summary><Latest>south-west</Latest><First>north-east</First></Summary>")));
+    }
+
+    @Test
+    void refusesLiteralZeroIndexWithoutWritingJava() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE InvalidIndex
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        REPEAT
+                            SET OutputRoot.XMLNSC.Summary.Latest = InputRoot.XMLNSC.Series.Reading[0];
+                        UNTIL 1 = 1
+                        END REPEAT;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, readingSchema(), summarySchema());
+        assertTrue(assertReportOnly(generation).contains("one-based index"));
+    }
+
+    @Test
+    void keepsRepeatingWhenUntilIsUnknown() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE NullableUntil
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        DECLARE pos INTEGER 1;
+                        DECLARE stopAt INTEGER NULL;
+                        REPEAT
+                            SET OutputRoot.XMLNSC.Summary.Latest = InputRoot.XMLNSC.Series.Reading[pos];
+                            IF pos = 2 THEN
+                                SET stopAt = pos;
+                            END IF;
+                            SET pos = pos + 1;
+                        UNTIL stopAt > 1
+                        END REPEAT;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, readingSchema(), summarySchema());
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(example("""
+                <Series><Reading>first</Reading><Reading>second</Reading><Reading>third</Reading></Series>
+                """, "<Summary><Latest>second</Latest></Summary>")));
+    }
+
+    private static String readingSchema() {
+        return """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="Series"><xs:complexType><xs:sequence>
+                    <xs:element name="Reading" type="xs:string" minOccurs="0" maxOccurs="unbounded"/>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """;
+    }
+
+    private static String summarySchema() {
+        return """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="Summary"><xs:complexType><xs:sequence>
+                    <xs:element name="Latest" type="xs:string"/>
+                    <xs:element name="First" type="xs:string" minOccurs="0"/>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """;
+    }
+
+    @Test
     void givesCallerControlOverEnvironmentAndReadsThePreviouslyAssignedOutputThroughItsAlias() throws Exception {
         var generation = stage("plain");
         Files.writeString(generation.esql(), """

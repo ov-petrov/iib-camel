@@ -34,33 +34,40 @@ public final class EsqlFlowProjection {
     private static final int MAX_NESTING = 128;
 
     private final String source;
+    private final boolean iterative;
     private final char[] projected;
     private final List<Token> tokens;
     private final List<Event> events = new ArrayList<>();
     private final Set<String> headerReferences = new HashSet<>();
     private int index;
     private int writes;
+    private int iterativeDeclarations;
     private boolean sentPayload;
     private boolean mayHaveClearedPayload;
     private boolean passthrough;
     private boolean unsafe;
 
-    private EsqlFlowProjection(String source) {
+    private EsqlFlowProjection(String source, boolean iterative) {
         this.source = source;
+        this.iterative = iterative;
         this.projected = source.toCharArray();
         this.tokens = new EsqlFlowTokens(source).scan();
     }
 
     public static Result project(String source) {
-        return new EsqlFlowProjection(Objects.requireNonNull(source, "source")).project();
+        return new EsqlFlowProjection(Objects.requireNonNull(source, "source"), false).project();
     }
 
     public static Result review(String source) {
+        return review(source, false);
+    }
+
+    public static Result review(String source, boolean iterative) {
         EsqlFlowProjection analysis;
         try {
-            analysis = new EsqlFlowProjection(Objects.requireNonNull(source, "source"));
+            analysis = new EsqlFlowProjection(Objects.requireNonNull(source, "source"), iterative);
         } catch (EsqlFlowTokens.Failure e) {
-            var prefix = new EsqlFlowProjection(source.substring(0, e.location().start()));
+            var prefix = new EsqlFlowProjection(source.substring(0, e.location().start()), iterative);
             return prefix.inventory(e, "Ошибка чтения ESQL. Проверена только часть до указанной позиции.");
         }
         try {
@@ -188,6 +195,11 @@ public final class EsqlFlowProjection {
                 guards = branch(guards, depth);
             } else if (at("WHILE")) {
                 loop(guards, depth);
+            } else if (iterative && (at("FOR") || at("REPEAT"))) {
+                int start = index;
+                iterativeLoop(depth);
+                retainPayload(start, guards);
+                events.addAll(EsqlExitInventory.scan(source, tokens, start + 1, index, false));
             } else {
                 int start = index;
                 if (containsOpaqueControl(start)) {
@@ -222,23 +234,77 @@ public final class EsqlFlowProjection {
         return guards;
     }
 
+    private void iterativeLoop(int depth) {
+        if (at("FOR")) {
+            index++;
+            condition("DO");
+            iterativeBody(depth + 1, Set.of("END"));
+            expect("END", "FOR", ";");
+        } else {
+            expect("REPEAT");
+            iterativeBody(depth + 1, Set.of("UNTIL"));
+            expect("UNTIL");
+            condition("END");
+            expect("REPEAT", ";");
+        }
+    }
+
+    private void iterativeBody(int depth, Set<String> stops) {
+        if (depth > MAX_NESTING) {
+            throw token(index).error("maximum payload control nesting depth exceeded");
+        }
+        while (!stops.contains(keyword(index))) {
+            if (at("FOR") || at("REPEAT")) {
+                iterativeLoop(depth);
+            } else if (at("IF")) {
+                iterativeBranch(depth);
+            } else if (at("END") || at("ELSE") || at("ELSEIF") || at("UNTIL")) {
+                throw token(index).error("unexpected " + token(index).text() + " in payload loop; expected "
+                        + String.join(", ", stops.stream().sorted().toList()));
+            } else if (at("WHILE") || containsOpaqueControl(index) && !at("LEAVE") && !at("ITERATE")
+                    && !at("RESIGNAL") && !at("EVAL")) {
+                throw token(index).error("manual analysis required for " + token(index).text() + " in payload loop");
+            } else {
+                statementEnd();
+            }
+        }
+    }
+
+    private void iterativeBranch(int depth) {
+        do {
+            index++;
+            condition("THEN");
+            iterativeBody(depth + 1, Set.of("END", "ELSEIF", "ELSE"));
+        } while (at("ELSEIF"));
+        if (at("ELSE")) {
+            index++;
+            iterativeBody(depth + 1, Set.of("END"));
+        }
+        expect("END", "IF", ";");
+    }
+
+    private String keyword(int start) {
+        return token(start).text().toUpperCase(java.util.Locale.ROOT);
+    }
+
     private boolean containsOpaqueControl(int start) {
         return (matches(start, "DECLARE") && (matches(start + 1, "EXIT", "HANDLER")
                 || matches(start + 1, "CONTINUE", "HANDLER")))
                 || Set.of("BEGIN", "CASE", "LOOP", "REPEAT", "FOR", "LEAVE", "ITERATE", "RESIGNAL", "EVAL")
-                        .contains(token(start).text().toUpperCase(java.util.Locale.ROOT))
+                        .contains(keyword(start))
                 || matches(start + 1, ":");
     }
 
     private void loop(List<String> guards, int depth) {
         int start = index++;
         int previousWrites = writes;
+        int previousDeclarations = iterativeDeclarations;
         String predicate = condition("DO");
         event("MANUAL", start, text(start, index), guards);
         var bodyGuards = plus(guards, "WHILE (" + predicate + ")");
         var successor = block(bodyGuards, depth + 1);
         expect("END", "WHILE", ";");
-        if (writes != previousWrites || !bodyGuards.equals(successor)) {
+        if (writes != previousWrites || iterativeDeclarations != previousDeclarations || !bodyGuards.equals(successor)) {
             reject(start, "Loop contains payload writes or an abrupt exit", guards);
         }
         erase(start, index);
@@ -261,6 +327,7 @@ public final class EsqlFlowProjection {
     private List<String> branch(List<String> guards, int depth) {
         int start = index;
         int previousWrites = writes;
+        int previousDeclarations = iterativeDeclarations;
         var remaining = guards;
         var successors = new ArrayList<List<String>>();
         boolean returns = false;
@@ -280,7 +347,7 @@ public final class EsqlFlowProjection {
         int alternate = -1;
         if (at("ELSE")) {
             index++;
-            if (successors.isEmpty() && writes == 0) {
+            if (successors.isEmpty() && writes == 0 && previousDeclarations == iterativeDeclarations) {
                 alternate = index;
             }
             var successor = block(remaining, depth + 1);
@@ -292,7 +359,7 @@ public final class EsqlFlowProjection {
         }
         int end = index;
         expect("END", "IF", ";");
-        if (previousWrites == writes) {
+        if (previousWrites == writes && previousDeclarations == iterativeDeclarations) {
             erase(start, index);
         } else if (alternate >= 0 && remaining != null) {
             erase(start, alternate);
@@ -317,7 +384,12 @@ public final class EsqlFlowProjection {
 
     private void statement(int start, List<String> guards, int depth) {
         if (matches(start, "DECLARE")) {
-            declaration(start, guards);
+            if (iterative && matches(start + 2, "INTEGER")) {
+                iterativeDeclarations++;
+                event("PAYLOAD", start, text(start, index), guards);
+            } else {
+                declaration(start, guards);
+            }
         } else if (matches(start, "CALL")) {
             remove("CALL", start, guards);
         } else if (matches(start, "PROPAGATE")) {
@@ -348,15 +420,19 @@ public final class EsqlFlowProjection {
         } else if (matches(start, "SET", "Environment", ".")
                 || matches(start, "SET", "OutputLocalEnvironment", ".")) {
             remove("MANUAL", start, guards);
-        } else if (matches(start, "SET")) {
-            if (sentPayload || passthrough) {
-                reject(start, "Cannot merge distinct propagated bodies or overwrite a full tree copy", guards);
-            }
-            writes++;
-            event("PAYLOAD", start, text(start, index), guards);
+        } else if (matches(start, "SET") || iterative && matches(start, "CREATE", "LASTCHILD")) {
+            retainPayload(start, guards);
         } else {
             reject(start, text(start, index), guards);
         }
+    }
+
+    private void retainPayload(int start, List<String> guards) {
+        if (sentPayload || passthrough) {
+            reject(start, "Cannot merge distinct propagated bodies or overwrite a full tree copy", guards);
+        }
+        writes++;
+        event("PAYLOAD", start, text(start, index), guards);
     }
 
     private void noteClearedPayload(int start, List<String> guards) {

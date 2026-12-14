@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 import java.util.concurrent.Callable;
 import javax.xml.namespace.QName;
 
@@ -13,6 +14,7 @@ import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Spec;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowProjection;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlIterationProfile;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLookupPlan;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapStructBindingFile;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapStructCompiler;
@@ -73,7 +75,7 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
                 if (splitFlow) {
                     return generateSplitFlow(esql);
                 }
-                generateFromSchemas(esql, output, false);
+                generateFromSchemas(esql, output, false, false);
                 command.getOut().println(output);
             }
             return 0;
@@ -83,10 +85,11 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
         }
     }
 
-    private EsqlLookupPlan generateFromSchemas(String esql, Path destination, boolean payloadMode) throws Exception {
+    private EsqlLookupPlan generateFromSchemas(String esql, Path destination, boolean payloadMode, boolean iterative)
+            throws Exception {
         return EsqlXsdMapStructCompiler.generate(esql, sourceXsd, targetXsd, root(sourceRoot), root(targetRoot),
                 packageName == null ? "esql.generated" : packageName,
-                mapperName == null ? "EsqlMapper" : mapperName, destination, spec.commandLine().getErr(), payloadMode);
+                mapperName == null ? "EsqlMapper" : mapperName, destination, spec.commandLine().getErr(), payloadMode, iterative);
     }
 
     private int generateSplitFlow(String esql) throws Exception {
@@ -94,7 +97,9 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
         if (target.getParent() == null || Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("Output directory must not already exist: " + output);
         }
-        var projection = EsqlFlowProjection.review(esql);
+        var standard = EsqlFlowProjection.review(esql);
+        boolean iterative = EsqlIterationProfile.applies(standard.payload() == null ? esql : standard.payload());
+        var projection = iterative ? EsqlFlowProjection.review(esql, true) : standard;
         var parent = Files.createDirectories(target.getParent());
         var staging = Files.createTempDirectory(parent, ".esql-split-");
         try {
@@ -105,7 +110,8 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
                 failure = "Нельзя выделить один XML-маппинг. Смотрите причины и позиции в отчёте.";
             } else {
                 try {
-                    lookups = generateFromSchemas(projection.payload(), bundle, true);
+                    boolean collectionMapping = iterative && EsqlIterationProfile.applies(projection.payload());
+                    lookups = generateFromSchemas(projection.payload(), bundle, true, collectionMapping);
                 } catch (IllegalArgumentException e) {
                     failure = e.getMessage() == null ? "Ошибка анализа XML-маппинга" : e.getMessage();
                 }
@@ -113,7 +119,14 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
             if (failure != null) {
                 Files.createDirectory(bundle);
             }
-            Files.writeString(bundle.resolve("flow-report.md"), EsqlFlowReport.render(projection.events(), failure, lookups));
+            var reportEvents = List.copyOf(projection.events());
+            if (iterative && failure != null && standard.payload() == null) {
+                reportEvents = java.util.stream.Stream.concat(
+                        standard.events().stream().filter(event -> !"UNSAFE".equals(event.kind())),
+                        projection.events().stream().filter(event -> "UNSAFE".equals(event.kind())))
+                        .distinct().toList();
+            }
+            Files.writeString(bundle.resolve("flow-report.md"), EsqlFlowReport.render(reportEvents, failure, lookups));
             Files.move(bundle, target);
             spec.commandLine().getOut().println(output);
             if (failure != null) {

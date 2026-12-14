@@ -49,12 +49,24 @@ public final class EsqlXsdMapStructCompiler {
     public static EsqlLookupPlan generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
                                           QName targetRoot, String packageName, String mapperName, Path destination,
                                           PrintWriter diagnostics, boolean payloadMode) throws Exception {
+        return generate(esql, sourceSchema, targetSchema, sourceRoot, targetRoot, packageName, mapperName, destination,
+                diagnostics, payloadMode, false);
+    }
+
+    public static EsqlLookupPlan generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
+                                          QName targetRoot, String packageName, String mapperName, Path destination,
+                                          PrintWriter diagnostics, boolean payloadMode, boolean iterative) throws Exception {
         if (!SourceVersion.isName(packageName) || !SourceVersion.isIdentifier(mapperName)
                 || SourceVersion.isKeyword(mapperName) || RESTRICTED_IDENTIFIERS.contains(mapperName)) {
             throw new IllegalArgumentException("Invalid package or mapper name");
         }
-        var program = EsqlMapStructParser.parse(esql, payloadMode);
-        var lookups = EsqlLookupPlan.build(program, packageName, mapperName);
+        if (iterative && !payloadMode) {
+            throw new IllegalArgumentException("List and loop mapping requires --split-flow");
+        }
+        var program = iterative ? null : EsqlMapStructParser.parse(esql, payloadMode);
+        var loopProgram = iterative ? EsqlLoopParser.parse(esql) : null;
+        var lookups = iterative ? new EsqlLookupPlan(packageName + "." + mapperName + "LookupRepository", List.of())
+                : EsqlLookupPlan.build(program, packageName, mapperName);
         var target = destination.toAbsolutePath().normalize();
         if (target.getParent() == null || Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("Output directory must not already exist: " + destination);
@@ -64,16 +76,25 @@ public final class EsqlXsdMapStructCompiler {
         try {
             var sourceDto = staging.resolve("input");
             var targetDto = staging.resolve("output");
-            var source = XsdDtoModel.generate(sourceSchema, sourceRoot, packageName + ".source", sourceDto, diagnostics);
-            var result = XsdDtoModel.generate(targetSchema, targetRoot, packageName + ".target", targetDto, diagnostics);
+            var source = XsdDtoModel.generate(sourceSchema, sourceRoot, packageName + ".source", sourceDto,
+                    diagnostics, iterative);
+            var result = XsdDtoModel.generate(targetSchema, targetRoot, packageName + ".target", targetDto,
+                    diagnostics, iterative);
 
-            var resolver = new BindingsResolver(source, result, payloadMode);
-            var assigned = new HashSet<List<QName>>();
-            resolver.check(program.statements(), assigned, Set.of());
-            resolver.checkRequired(assigned);
-            var generated = EsqlXsdMapStructGenerator.generate(program, packageName, mapperName,
-                    source.javaType(), result.javaType(), resolver.inputs, resolver.outputs,
-                    resolver.copies, !resolver.environmentKeys.isEmpty(), lookups);
+            String generated;
+            Set<String> environmentKeys = Set.of();
+            if (iterative) {
+                generated = EsqlLoopGenerator.generate(loopProgram, packageName, mapperName, source, result);
+            } else {
+                var resolver = new BindingsResolver(source, result, payloadMode);
+                var assigned = new HashSet<List<QName>>();
+                resolver.check(program.statements(), assigned, Set.of());
+                resolver.checkRequired(assigned);
+                environmentKeys = resolver.environmentKeys;
+                generated = EsqlXsdMapStructGenerator.generate(program, packageName, mapperName,
+                        source.javaType(), result.javaType(), resolver.inputs, resolver.outputs,
+                        resolver.copies, !environmentKeys.isEmpty(), lookups);
+            }
 
             var bundle = Files.createDirectory(staging.resolve("bundle"));
             copySources(sourceDto, bundle);
@@ -86,7 +107,7 @@ public final class EsqlXsdMapStructCompiler {
                         java.nio.file.StandardOpenOption.CREATE_NEW);
             }
             Files.writeString(bundle.resolve("mapping.properties"),
-                    metadata(source, result, packageName, mapperName, resolver.environmentKeys, lookups));
+                    metadata(source, result, packageName, mapperName, environmentKeys, lookups, iterative));
             Files.move(bundle, target);
             return lookups;
         } finally {
@@ -95,8 +116,11 @@ public final class EsqlXsdMapStructCompiler {
     }
 
     private static String metadata(Model source, Model target, String packageName, String mapperName,
-                                   Set<String> environmentKeys, EsqlLookupPlan lookups) {
+                                   Set<String> environmentKeys, EsqlLookupPlan lookups, boolean iterative) {
         var parameters = new StringBuilder();
+        if (iterative) {
+            parameters.append("payloadProfile=iterative\n");
+        }
         int index = 0;
         for (String key : environmentKeys) {
             parameters.append("environment.").append(index++).append('=').append(escapeProperty(key)).append('\n');

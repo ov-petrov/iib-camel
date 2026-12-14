@@ -4,7 +4,6 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -17,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class EsqlRepeatReportTest {
 
     @Test
-    void reportsBothTheEmptyListGuardAndThePostTestLoopWithoutGeneratingPartialJava(@TempDir Path temp)
+    void reportsPropagationInsideRepeatWithoutGeneratingPartialJava(@TempDir Path temp)
             throws Exception {
         var input = Files.writeString(temp.resolve("sample.esql"), """
                 CREATE COMPUTE MODULE LastReading
@@ -31,6 +30,7 @@ class EsqlRepeatReportTest {
                       DECLARE total INTEGER CARDINALITY(series.Reading[]);
                       REPEAT
                         SET OutputRoot.XMLNSC.Summary.Latest = series.Reading[pos];
+                        PROPAGATE TO TERMINAL 'out1';
                         SET pos = pos + 1;
                       UNTIL pos > total
                       END REPEAT;
@@ -71,16 +71,9 @@ class EsqlRepeatReportTest {
         }
         var report = Files.readString(reportFile);
         assertTrue(report.contains("Маппер не сгенерирован."), report);
-        assertCandidate(report, "5:5", "IF CARDINALITY(series.Reading[]) = 0 THEN");
-        assertCandidate(report, "10:7", "REPEAT");
-        assertCandidate(report, "11:9", "SET OutputRoot.XMLNSC.Summary.Latest = series.Reading[pos];");
-        assertCandidate(report, "13:7", "UNTIL pos > total\n      END REPEAT;");
-        assertTrue(report.contains("### CANDIDATE · 16:5"), report);
-    }
-
-    private static void assertCandidate(String report, String position, String statement) {
-        var heading = "STRUCTURE_CANDIDATE · " + position + "\n";
-        assertTrue(Arrays.stream(report.split("\n### "))
-                .anyMatch(entry -> entry.startsWith(heading) && entry.contains("\n" + statement + "\n")), report);
+        assertTrue(report.contains("CARDINALITY(series.Reading[]) = 0"), report);
+        assertTrue(report.contains("REPEAT") && report.contains("UNTIL pos > total"), report);
+        assertTrue(report.contains("### CANDIDATE · 12:9") && report.contains("PROPAGATE TO TERMINAL 'out1';"), report);
+        assertTrue(report.contains("RETURN TRUE;"), report);
     }
 }

@@ -1,5 +1,6 @@
 package ru.petrovov.iib_camel.runtime_lite.xsd;
 
+import com.sun.codemodel.JClass;
 import com.sun.codemodel.JMod;
 import com.sun.tools.xjc.api.S2JJAXBModel;
 import com.sun.tools.xjc.model.CElementPropertyInfo;
@@ -9,6 +10,7 @@ import com.sun.tools.xjc.outline.Outline;
 import com.sun.xml.xsom.XSComplexType;
 import com.sun.xml.xsom.XSElementDecl;
 import com.sun.xml.xsom.XSModelGroup;
+import com.sun.xml.xsom.XSParticle;
 import com.sun.xml.xsom.XSType;
 
 import javax.lang.model.SourceVersion;
@@ -39,6 +41,11 @@ public final class XsdDtoModel {
 
     public static Model generate(Path schema, QName preferredRoot, String packageName, Path destination,
                                  PrintWriter diagnostics) throws Exception {
+        return generate(schema, preferredRoot, packageName, destination, diagnostics, false);
+    }
+
+    public static Model generate(Path schema, QName preferredRoot, String packageName, Path destination,
+                                 PrintWriter diagnostics, boolean allowCollections) throws Exception {
         Objects.requireNonNull(diagnostics, "diagnostics");
         if (packageName == null || !SourceVersion.isName(packageName, SourceVersion.RELEASE_21)) {
             throw new IllegalArgumentException("Expected a valid Java package name");
@@ -46,7 +53,7 @@ public final class XsdDtoModel {
         var inputs = SchemaInputs.load(schema);
         QName root = selectRoot(inputs.roots(), preferredRoot);
         return new DtoGenerator().generate(inputs, packageName, destination, diagnostics,
-                (binding, outline) -> inspect(binding, outline, root));
+                (binding, outline) -> inspect(binding, outline, root, allowCollections));
     }
 
     private static QName selectRoot(Set<QName> entryRoots, QName preferred) {
@@ -62,7 +69,7 @@ public final class XsdDtoModel {
         return entryRoots.iterator().next();
     }
 
-    private static Model inspect(S2JJAXBModel model, Outline outline, QName root) {
+    private static Model inspect(S2JJAXBModel model, Outline outline, QName root, boolean allowCollections) {
         if (outline == null || outline.getModel().schemaComponent == null) {
             throw new IllegalArgumentException("XJC did not expose its schema binding outline");
         }
@@ -77,23 +84,26 @@ public final class XsdDtoModel {
         }
         validateElement(element, rootPath);
         var type = mapping.getType().getTypeClass().fullName();
-        var inspector = new Inspector(outline);
+        var inspector = new Inspector(outline, allowCollections);
         inspector.walk(element.getType(), type, rootPath, List.of(), new HashSet<>());
-        return new Model(root, type, inspector.fields);
+        return new Model(root, type, inspector.fields, inspector.nodes);
     }
 
     private static final class Inspector {
 
         private final Map<String, ClassOutline> classes = new HashMap<>();
         private final Map<List<QName>, Field> fields = new LinkedHashMap<>();
+        private final Map<List<QName>, Node> nodes = new LinkedHashMap<>();
+        private final boolean allowCollections;
 
-        Inspector(Outline outline) {
+        Inspector(Outline outline, boolean allowCollections) {
+            this.allowCollections = allowCollections;
             for (ClassOutline bean : outline.getClasses()) {
                 classes.put(bean.implClass.fullName(), bean);
             }
         }
 
-        void walk(XSType type, String javaType, List<QName> path, List<Step> steps, Set<String> ancestors) {
+        void walk(XSType type, String javaType, List<QName> path, List<NodeStep> steps, Set<String> ancestors) {
             if (path.size() > MAX_SCHEMA_DEPTH) {
                 throw error(path, "schema nesting depth exceeds " + MAX_SCHEMA_DEPTH);
             }
@@ -107,7 +117,7 @@ public final class XsdDtoModel {
             }
         }
 
-        private void inspectChildren(XSType type, String javaType, List<QName> path, List<Step> steps,
+        private void inspectChildren(XSType type, String javaType, List<QName> path, List<NodeStep> steps,
                                      Set<String> ancestors) {
             var complex = type.asComplexType();
             if (complex == null || complex.isMixed() || complex.isAbstract()
@@ -131,11 +141,9 @@ public final class XsdDtoModel {
                 }
                 QName childName = new QName(child.getTargetNamespace(), child.getName());
                 List<QName> childPath = append(path, childName);
-                if (!BigInteger.ONE.equals(particle.getMaxOccurs())
-                        || !(BigInteger.ZERO.equals(particle.getMinOccurs())
-                        || BigInteger.ONE.equals(particle.getMinOccurs()))) {
-                    throw error(childPath, "expected a singleton element (minOccurs 0/1, maxOccurs 1)");
-                }
+                int minOccurs = occurs(particle.getMinOccurs(), childPath);
+                int maxOccurs = occurs(particle.getMaxOccurs(), childPath);
+                validateOccurs(minOccurs, maxOccurs, childPath);
                 if (!seen.add(childName)) {
                     throw error(childPath, "duplicate element paths are ambiguous");
                 }
@@ -144,13 +152,17 @@ public final class XsdDtoModel {
                 if (field == null) {
                     throw error(childPath, "no ordinary XJC bean property for this QName");
                 }
-                Step step = accessors(bean, field, BigInteger.ONE.equals(particle.getMinOccurs()), childPath);
+                NodeStep step = accessors(bean, field, minOccurs, maxOccurs, childPath);
                 var childSteps = append(steps, step);
+                nodes.put(childPath, new Node(childSteps));
                 if (isNamedType(child.getType(), STRING) && child.getType().isSimpleType()) {
                     if (!JAVA_STRING.equals(step.javaType())) {
                         throw error(childPath, "xs:string does not bind to java.lang.String");
                     }
-                    fields.put(childPath, new Field(childSteps, childSteps.stream().allMatch(Step::required)));
+                    if (childSteps.stream().noneMatch(NodeStep::collection)) {
+                        var scalarSteps = childSteps.stream().map(NodeStep::scalarStep).toList();
+                        fields.put(childPath, new Field(scalarSteps, scalarSteps.stream().allMatch(Step::required)));
+                    }
                 } else if (child.getType().isComplexType()) {
                     walk(child.getType(), step.javaType(), childPath, childSteps, ancestors);
                 } else {
@@ -162,13 +174,32 @@ public final class XsdDtoModel {
             }
         }
 
-        private static Map<QName, FieldOutline> boundFields(ClassOutline bean, List<QName> path) {
+        private void validateOccurs(int min, int max, List<QName> path) {
+            if (!allowCollections && (max != 1 || min < 0 || min > 1)) {
+                throw error(path, "expected a singleton element (minOccurs 0/1, maxOccurs 1)");
+            }
+            if (min < 0 || (max != XSParticle.UNBOUNDED && (max < 1 || min > max))) {
+                throw error(path, "unsupported minOccurs/maxOccurs range");
+            }
+        }
+
+        private static int occurs(BigInteger count, List<QName> path) {
+            try {
+                return count.intValueExact();
+            } catch (ArithmeticException tooLarge) {
+                throw error(path, "occurrence bound is outside the Java int range");
+            }
+        }
+
+        private Map<QName, FieldOutline> boundFields(ClassOutline bean, List<QName> path) {
             Map<QName, FieldOutline> byElement = new HashMap<>();
             for (var field : bean.getDeclaredFields()) {
                 if (!(field.getPropertyInfo() instanceof CElementPropertyInfo property)
-                        || property.getTypes().size() != 1 || property.isCollection() || property.getAdapter() != null
+                        || property.getTypes().size() != 1 || (!allowCollections && property.isCollection())
+                        || property.getAdapter() != null
                         || property.isValueList()) {
-                    throw error(path, "expected an ordinary singleton XJC element property");
+                    throw error(path, allowCollections ? "expected an ordinary XJC element property"
+                            : "expected an ordinary singleton XJC element property");
                 }
                 var name = property.getTypes().getFirst().getTagName();
                 if (byElement.putIfAbsent(name, field) != null) {
@@ -178,22 +209,35 @@ public final class XsdDtoModel {
             return byElement;
         }
 
-        private static Step accessors(ClassOutline bean, FieldOutline field, boolean required, List<QName> path) {
+        private static NodeStep accessors(ClassOutline bean, FieldOutline field, int min, int max, List<QName> path) {
+            boolean collection = max != 1;
+            if (field.getPropertyInfo().isCollection() != collection) {
+                throw error(path, "XJC property cardinality does not match the XSD");
+            }
             String suffix = field.getPropertyInfo().getName(true);
-            String javaType = field.getRawType().fullName();
+            var rawType = field.getRawType();
+            String accessorType = rawType.fullName();
             var getter = bean.implClass.methods().stream().filter(method ->
                     method.name().equals("get" + suffix) && method.params().isEmpty()
-                            && method.type().fullName().equals(javaType)
+                            && method.type().fullName().equals(accessorType)
                             && (method.mods().getValue() & JMod.PUBLIC) != 0).findFirst();
             var setter = bean.implClass.methods().stream().filter(method ->
                     method.name().equals("set" + suffix) && method.params().size() == 1
-                            && method.params().getFirst().type().fullName().equals(javaType)
+                            && method.params().getFirst().type().fullName().equals(accessorType)
                             && "void".equals(method.type().fullName())
                             && (method.mods().getValue() & JMod.PUBLIC) != 0).findFirst();
+            if (collection) {
+                if (!(rawType instanceof JClass list) || !List.class.getName().equals(list.erasure().fullName())
+                        || list.getTypeParameters().size() != 1 || getter.isEmpty() || setter.isPresent()) {
+                    throw error(path, "expected a public JAXB live List getter without a setter");
+                }
+                return new NodeStep(getter.orElseThrow().name(), null,
+                        list.getTypeParameters().getFirst().fullName(), min, max);
+            }
             if (getter.isEmpty() || setter.isEmpty()) {
                 throw error(path, "the XJC property does not have matching public getter and setter");
             }
-            return new Step(getter.orElseThrow().name(), setter.orElseThrow().name(), javaType, required);
+            return new NodeStep(getter.orElseThrow().name(), setter.orElseThrow().name(), accessorType, min, max);
         }
     }
 
@@ -233,12 +277,39 @@ public final class XsdDtoModel {
         return List.copyOf(copy);
     }
 
-    public record Model(QName root, String javaType, Map<List<QName>, Field> fields) {
+    public record Model(QName root, String javaType, Map<List<QName>, Field> fields, Map<List<QName>, Node> nodes) {
 
         public Model {
-            Map<List<QName>, Field> copy = new LinkedHashMap<>();
-            fields.forEach((key, value) -> copy.put(List.copyOf(key), value));
-            fields = Collections.unmodifiableMap(copy);
+            fields = copyPaths(fields);
+            nodes = copyPaths(nodes);
+        }
+
+        public Model(QName root, String javaType, Map<List<QName>, Field> fields) {
+            this(root, javaType, fields, Map.of());
+        }
+
+        private static <T> Map<List<QName>, T> copyPaths(Map<List<QName>, T> paths) {
+            Map<List<QName>, T> copy = new LinkedHashMap<>();
+            paths.forEach((key, value) -> copy.put(List.copyOf(key), value));
+            return Collections.unmodifiableMap(copy);
+        }
+    }
+
+    public record Node(List<NodeStep> steps) {
+
+        public Node {
+            steps = List.copyOf(steps);
+        }
+    }
+
+    public record NodeStep(String getter, String setter, String javaType, int minOccurs, int maxOccurs) {
+
+        public boolean collection() {
+            return maxOccurs != 1;
+        }
+
+        private Step scalarStep() {
+            return new Step(getter, setter, javaType, minOccurs == 1);
         }
     }
 
