@@ -5,15 +5,15 @@
 ## 1. Собрать инструмент
 
 ```powershell
-mvn -B -f .\runtime-lite\xsd-tool\pom.xml clean package
+mvn -B -f .\converter\xsd-tool\pom.xml clean package
 ```
 
-Готовый исполняемый файл находится в `runtime-lite\xsd-tool\target\xsd-tool.jar`. Скопируйте его в рабочий каталог
+Готовый исполняемый файл находится в `converter\xsd-tool\target\xsd-tool.jar`. Скопируйте его в рабочий каталог
 и создайте рядом `input` и `output`.
 
 ```powershell
 New-Item -ItemType Directory -Force -Path .\.private\xsd-work\input, .\.private\xsd-work\output
-Copy-Item .\runtime-lite\xsd-tool\target\xsd-tool.jar .\.private\xsd-work\xsd-tool.jar
+Copy-Item .\converter\xsd-tool\target\xsd-tool.jar .\.private\xsd-work\xsd-tool.jar
 ```
 
 Поместите входные XSD непосредственно в `input`. Зависимые схемы можно расположить во вложенных каталогах и подключать
@@ -63,7 +63,7 @@ java -jar .\.private\xsd-work\xsd-tool.jar --input .\.private\xsd-work\input --o
 Для явного выбора отдельной XSD используйте `--xsd` и новый каталог `--out`. Например, со схемой из синтетического примера репозитория:
 
 ```powershell
-java -jar .\runtime-lite\xsd-tool\target\xsd-tool.jar `
+java -jar .\converter\xsd-tool\target\xsd-tool.jar `
   --xsd .\runtime-lite\src\test\resources\xml\xsd-tool\payment.xsd `
   --out .\.private\xsd-single `
   --package ru.petrovov.iib_camel.runtime_lite.generated.example

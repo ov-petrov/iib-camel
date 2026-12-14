@@ -25,11 +25,11 @@ Principles:
 
 ## 2. Test corpus (fixtures)
 
-The repository contains a corpus of sample IIB projects (`converter/src/test/resources/corpus/`),
+The repository contains a corpus of sample IIB projects (`converter/cli/src/test/resources/corpus/`),
 expected results (goldens) and e2e datasets:
 
 ```
-converter/src/test/resources/corpus/
+converter/cli/src/test/resources/corpus/
 ├── corr-01-simple-adapter/          # "simple adapter" example (L1)
 │   ├── Adapter.msgflow              # source flow
 │   ├── Adapter.esql                 # Compute/Router logic

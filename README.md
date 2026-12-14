@@ -32,19 +32,21 @@ code automatically. Compare behavior with the original flow before migration.
 
 ## Quick start
 
+Build just the converter toolchain with JDK 25; neither runtime is built by this command.
+
 From the repository root, with **Maven 3.9+ and JDK 25**:
 
 ```sh
-mvn -B -pl converter -am package
-java -jar converter/target/converter.jar analyze --inventory \
+mvn -B -f converter/pom.xml package
+java -jar converter/cli/target/converter.jar analyze --inventory \
   --input examples/analyze/inventory --output target/inventory
 ```
 
 Generate a MapStruct mapper from ESQL and two XSDs:
 
 ```sh
-fixtures=converter/src/test/resources/esql/mapping/soap
-java -jar converter/target/converter.jar esql-mapstruct \
+fixtures=converter/cli/src/test/resources/esql/mapping/soap
+java -jar converter/cli/target/converter.jar esql-mapstruct \
   --input "$fixtures/map.esql" \
   --source-xsd "$fixtures/source.xsd" --target-xsd "$fixtures/target.xsd" \
   --output target/esql-generated
@@ -57,10 +59,9 @@ java -jar converter/target/converter.jar esql-mapstruct \
 
 | Directory | Purpose |
 | --- | --- |
-| [converter](converter/) and [esql-mapstruct-core](esql-mapstruct-core/) | Converter CLI and a separate ESQL parsing core. |
+| [converter/](converter/README.md) | Self-contained conversion build: ESQL parsing in `core`, JAXB DTO generation in `xsd-tool`, and the command-line app in `cli`. |
 | [runtime](runtime/README.ru.md) | Standalone Spring Boot + Camel runtime on JDK 21. |
 | [runtime-lite](runtime-lite/README.ru.md) | Smaller runtime without Camel: JMS input, Java handlers, and PostgreSQL inbox/outbox with JMS and Kafka outputs. JDK 21. |
-| [xsd-tool](runtime-lite/xsd-tool/README.ru.md) | Generates JAXB DTOs and sample XML from XSD. JDK 21. |
 | [compatibility-tests](compatibility-tests/README.ru.md) | Executes freshly generated artifacts and checks their behavior. JDK 25. |
 | [kafka-connect-bridge](kafka-connect-bridge/README.md), [gravitee-lab](gravitee-lab/README.md), and [deploy](deploy/README.ru.md) | Separate labs and deployment guides. |
 

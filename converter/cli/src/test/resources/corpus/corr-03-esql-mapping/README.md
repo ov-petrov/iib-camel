@@ -18,7 +18,7 @@
 ## Как проверить
 
 ```bash
-java -jar converter.jar convert --input converter/src/test/resources/corpus/corr-03-esql-mapping --output /tmp/adj
+java -jar converter.jar convert --input converter/cli/src/test/resources/corpus/corr-03-esql-mapping --output /tmp/adj
 ```
 
 Ожидается:

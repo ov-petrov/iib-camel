@@ -76,7 +76,7 @@ AST хранит позиции исходного текста. После ра
 
 ```bash
 mvn -B -pl converter -am clean test
-mvn -B -pl converter,compatibility-tests/legacy-runtime -am verify
+mvn -B -pl converter/cli,compatibility-tests/legacy-runtime -am verify
 ```
 
 Маппер сначала тестируется без Camel. Подключение к независимому runtime на JDK 21 проверяется

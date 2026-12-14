@@ -9,9 +9,9 @@
 Из корня репозитория (JDK 25 для сборки CLI):
 
 ```bash
-mvn -B -pl converter -am package
-fixtures=converter/src/test/resources/esql/mapping/soap
-java -jar converter/target/converter.jar esql-mapstruct \
+mvn -B -f converter/pom.xml package
+fixtures=converter/cli/src/test/resources/esql/mapping/soap
+java -jar converter/cli/target/converter.jar esql-mapstruct \
   --input "$fixtures/map.esql" \
   --source-xsd "$fixtures/source.xsd" \
   --target-xsd "$fixtures/target.xsd" \
@@ -40,8 +40,8 @@ java -jar converter/target/converter.jar esql-mapstruct \
 консервативно по веткам ESQL. Проверяйте получившийся XML по целевой схеме, в том числе
 ограничения самой XSD и условное создание вложенных элементов; схема не определяет правила ESQL.
 
-Парсер и промежуточная модель вынесены в модуль `esql-mapstruct-core` (Java 21);
-генерация DTO и разрешение локальных схем используют `runtime-lite/xsd-tool`.
+Парсер и промежуточная модель вынесены в модуль `converter/core` (Java 21);
+генерация DTO и разрешение локальных схем используют `converter/xsd-tool`.
 Сквозные тесты используют JAXB DTO из свежей генерации и новую реализацию MapStruct
 с `--release 21`, проверяют входной и выходной XML по двум схемам и отдельно сравнивают
 результат с вручную написанным ожидаемым XML. Проверка с IIB/ACE нужна отдельно.
@@ -53,7 +53,7 @@ java -jar converter/target/converter.jar esql-mapstruct \
 режим: неподдерживаемые инструкции останавливают конвертацию. С `--bindings` флаг несовместим.
 
 ```bash
-java -jar converter/target/converter.jar esql-mapstruct --split-flow \
+java -jar converter/cli/target/converter.jar esql-mapstruct --split-flow \
   --input transform.esql --source-xsd source.xsd --target-xsd target.xsd \
   --output generated
 ```
@@ -154,12 +154,12 @@ SET OutputRoot.XMLNSC.Card.Caption = COALESCE(THE(
 ## Ручной режим с готовыми DTO
 
 Сборка конвертера требует JDK 25. Сгенерированный исходник проверяется с `--release 21`.
-Используем [синтетическое преобразование SOAP](../converter/src/test/resources/esql/mapping/soap/map.esql):
+Используем [синтетическое преобразование SOAP](../converter/cli/src/test/resources/esql/mapping/soap/map.esql):
 
 ```bash
-mvn -B -pl converter -am package
-java -jar converter/target/converter.jar esql-mapstruct \
-  --input converter/src/test/resources/esql/mapping/soap/map.esql \
+mvn -B -f converter/pom.xml package
+java -jar converter/cli/target/converter.jar esql-mapstruct \
+  --input converter/cli/src/test/resources/esql/mapping/soap/map.esql \
   --bindings examples/esql-mapstruct/soap.properties \
   --output /tmp/esql-generated
 ```

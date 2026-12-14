@@ -211,7 +211,7 @@ java -jar converter.jar analyze [--input <file|dir>] [--output <dir>]
 
 - **Unit level:** escaping (substitution table); renderer on synthetic IR — labels, edges,
   terminal captions, classDef ordering, registry-driven categorization.
-- **Golden level:** for each corpus fixture (`converter/src/test/resources/corpus/corr-0X-*`) the
+- **Golden level:** for each corpus fixture (`converter/cli/src/test/resources/corpus/corr-0X-*`) the
   renderer produces `expected/<flow-name>.mmd` next to the golden routes. Golden approval follows
   the strategy: first run → «golden not approved», explicit approval via the regeneration flag,
   then any unintentional deviation breaks the build.
@@ -239,7 +239,7 @@ with facts from real files so that only affected parts change:
 ### 8.1. Agreement on fixture placement (neighboring session)
 
 Files go into the corpus per the [testing strategy](test-strategy.en.md):
-`converter/src/test/resources/corpus/corr-0X-<name>/<FlowName>.msgflow` (with `.esql`, `.subflow`
+`converter/cli/src/test/resources/corpus/corr-0X-<name>/<FlowName>.msgflow` (with `.esql`, `.subflow`
 nearby). That allows goldens in `expected/` immediately and a one-command assumption audit.
 Along with the files, a one-line note is welcome: IIB/ACE version, presence of subflows, whether
 names were sanitized (see risk R-2).

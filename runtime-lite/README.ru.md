@@ -97,7 +97,7 @@ Jackson используется для JSON, в том числе для заг
 ## Генерация DTO и примеров XML из XSD
 
 `xsd-tool` генерирует Java DTO с аннотациями Jakarta XML Binding и примеры XML, проверенные по исходной XSD.
-[README модуля xsd-tool](xsd-tool/README.ru.md)
+[README модуля xsd-tool](../converter/xsd-tool/README.ru.md)
 
 ## Конфигурация
 

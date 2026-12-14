@@ -3,7 +3,7 @@
   <modelVersion>4.0.0</modelVersion>
   <parent>
     <groupId>ru.petrovov.iib_camel</groupId>
-    <artifactId>iib-camel</artifactId>
+    <artifactId>iib-camel-converter-build</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <relativePath>../pom.xml</relativePath>
   </parent>

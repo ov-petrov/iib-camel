@@ -44,7 +44,7 @@ mvn -version
 ```bash
 git clone <URL_репозитория> iib-camel
 cd iib-camel
-mvn -B -f pom.xml -pl converter,compatibility-tests/legacy-runtime -am verify
+mvn -B -f pom.xml -pl converter/cli,compatibility-tests/legacy-runtime -am verify
 ```
 
 Число тестов зависит от текущей версии; ориентируйтесь на результат Maven для этой ревизии.
@@ -52,7 +52,7 @@ mvn -B -f pom.xml -pl converter,compatibility-tests/legacy-runtime -am verify
 После этого артефакты готовы к использованию:
 
 ```text
-converter/target/converter.jar                            ← CLI-конвертер (fat-jar, самодостаточный)
+converter/cli/target/converter.jar                            ← CLI-конвертер (fat-jar, самодостаточный)
 compatibility-tests/legacy-runtime/target/iib-camel-legacy-runtime-tests-0.0.1-SNAPSHOT.jar ← legacy boot-jar для compatibility-проверок
 ```
 
@@ -85,7 +85,7 @@ input/
 Для быстрой проверки можно взять готовый тестовый fixture из репозитория:
 
 ```bash
-cp -r converter/src/test/resources/corpus/corr-01-simple-adapter input
+cp -r converter/cli/src/test/resources/corpus/corr-01-simple-adapter input
 ```
 
 ---
@@ -96,7 +96,7 @@ cp -r converter/src/test/resources/corpus/corr-01-simple-adapter input
 оценку готовности системы к миграции:
 
 ```bash
-java -jar converter/target/converter.jar \
+java -jar converter/cli/target/converter.jar \
   analyze --input input --output diagrams --format all
 ```
 
@@ -134,7 +134,7 @@ java -jar converter/target/converter.jar \
 Основная команда конвертации (FR-2.1: парсер → генератор → вывод + отчёт):
 
 ```bash
-java -jar converter/target/converter.jar \
+java -jar converter/cli/target/converter.jar \
   convert --input input --output converted
 ```
 
@@ -348,7 +348,7 @@ Started IibCamelApplication in … seconds
 
 Ctrl+C останавливает сервис.
 
-> Для проверки из Maven: `mvn -pl converter,compatibility-tests/legacy-runtime -am test`. Новый runtime запускается по отдельной инструкции из `runtime/README.ru.md`.
+> Для проверки из Maven: `mvn -pl converter/cli,compatibility-tests/legacy-runtime -am test`. Новый runtime запускается по отдельной инструкции из `runtime/README.ru.md`.
 
 **Подключение к внешнему брокеру (FR-R3.x):**
 
@@ -377,7 +377,7 @@ java -Dspring.artemis.mode=NATIVE \
 Проверка корректности маршрута на реальном исполнении (встроенный Artemis):
 
 ```bash
-mvn -pl converter,compatibility-tests/legacy-runtime -am test -Dtest=E2eDatasetTest,GeneratedArtifactsTest,GeneratedRouteSemanticsTest -Dsurefire.failIfNoSpecifiedTests=false
+mvn -pl converter/cli,compatibility-tests/legacy-runtime -am test -Dtest=E2eDatasetTest,GeneratedArtifactsTest,GeneratedRouteSemanticsTest -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
 Проверяются сохранённые и свежесгенерированные маршруты; базовый датасет содержит три кейса:
@@ -444,7 +444,7 @@ mvn -pl converter,compatibility-tests/legacy-runtime -am test -Dtest=E2eDatasetT
 ## Приложение Б. Ответственность после миграции (обязанности заказчика)
 
 * конвертер покрывает базовый набор узлов (FR-2.2 Must). Для остальных — расширяйте
-  правила генерации в `converter/src/main/java/ru/petrovov/iib_camel/converter/camel/RouteGenerator.java`
+  правила генерации в `converter/cli/src/main/java/ru/petrovov/iib_camel/converter/camel/RouteGenerator.java`
   (ветка `walk`/`emitChoice`) — тесты на golden-файлы помогут;
 * по мере добавления новых правил обновляйте golden-файл `expected/<Имя>-route.xml`
   (первое утверждение — фикстур, см. `docs/test-strategy.ru.md`, 3.2);

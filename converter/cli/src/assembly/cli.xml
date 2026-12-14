@@ -10,11 +10,11 @@
 
     <files>
         <file>
-            <source>${project.basedir}/../LICENSE</source>
+            <source>${repository.root}/LICENSE</source>
             <outputDirectory>META-INF</outputDirectory>
         </file>
         <file>
-            <source>${project.basedir}/../NOTICE</source>
+            <source>${repository.root}/NOTICE</source>
             <outputDirectory>META-INF</outputDirectory>
         </file>
     </files>

@@ -25,11 +25,11 @@
 
 ## 2. Тестовый корпус (fixtures)
 
-Репозиторий содержит корпус тестовых проектов IIB (`converter/src/test/resources/corpus/`),
+Репозиторий содержит корпус тестовых проектов IIB (`converter/cli/src/test/resources/corpus/`),
 эталонные результаты и e2e-данные:
 
 ```
-converter/src/test/resources/corpus/
+converter/cli/src/test/resources/corpus/
 ├── corr-01-simple-adapter/          # пример «несложный адаптер» (L1)
 │   ├── Adapter.msgflow              # исходный поток
 │   ├── Adapter.esql                 # логика Compute/Router

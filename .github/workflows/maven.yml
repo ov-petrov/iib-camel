@@ -81,14 +81,20 @@ jobs:
           cache: maven
       - name: Verify runtime-lite with PostgreSQL and Artemis
         run: mvn -B -f runtime-lite/pom.xml -Pint-test verify
-      - name: Verify XSD generation tool
-        run: mvn -B -f runtime-lite/xsd-tool/pom.xml verify
 
   converter-compatibility:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+      - name: Set up JDK 21 for xsd-tool
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Verify XSD generation tool
+        run: mvn -B -f converter/xsd-tool/pom.xml verify
       - name: Set up JDK 25
         uses: actions/setup-java@v6
         with:
@@ -96,4 +102,4 @@ jobs:
           java-version: '25'
           cache: maven
       - name: Verify converter and compatibility tests
-        run: mvn -B -f pom.xml -pl converter,compatibility-tests/legacy-runtime -am verify
+        run: mvn -B -f pom.xml -pl converter/cli,compatibility-tests/legacy-runtime -am verify

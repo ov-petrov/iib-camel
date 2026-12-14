@@ -31,19 +31,21 @@
 
 ## Быстрый старт
 
+Команда на JDK 25 собирает только конвертер, без обоих runtime-модулей.
+
 Из корня проекта, **Maven 3.9+ и JDK 25**:
 
 ```sh
-mvn -B -pl converter -am package
-java -jar converter/target/converter.jar analyze --inventory \
+mvn -B -f converter/pom.xml package
+java -jar converter/cli/target/converter.jar analyze --inventory \
   --input examples/analyze/inventory --output target/inventory
 ```
 
 Пример генерации MapStruct-маппера из ESQL и двух XSD:
 
 ```sh
-fixtures=converter/src/test/resources/esql/mapping/soap
-java -jar converter/target/converter.jar esql-mapstruct \
+fixtures=converter/cli/src/test/resources/esql/mapping/soap
+java -jar converter/cli/target/converter.jar esql-mapstruct \
   --input "$fixtures/map.esql" \
   --source-xsd "$fixtures/source.xsd" --target-xsd "$fixtures/target.xsd" \
   --output target/esql-generated
@@ -56,10 +58,9 @@ java -jar converter/target/converter.jar esql-mapstruct \
 
 | Каталог | Назначение |
 | --- | --- |
-| [converter](converter/) и [esql-mapstruct-core](esql-mapstruct-core/) | CLI конвертера и отдельное ядро разбора ESQL. |
+| [converter/](converter/README.ru.md) | Отдельная сборка конвертера: разбор ESQL в `core`, генерация JAXB DTO в `xsd-tool`, командная строка в `cli`. |
 | [runtime](runtime/README.ru.md) | Самостоятельный Spring Boot + Camel runtime на JDK 21. |
 | [runtime-lite](runtime-lite/README.ru.md) | Более компактный runtime без Camel: JMS-вход, Java-обработчики и PostgreSQL inbox/outbox с выходами JMS и Kafka. JDK 21. |
-| [xsd-tool](runtime-lite/xsd-tool/README.ru.md) | Генерация JAXB DTO и образцов XML из XSD. JDK 21. |
 | [compatibility-tests](compatibility-tests/README.ru.md) | Проверки поведения свежесгенерированных артефактов. JDK 25. |
 | [kafka-connect-bridge](kafka-connect-bridge/README.md), [gravitee-lab](gravitee-lab/README.md) и [deploy](deploy/README.ru.md) | Отдельные стенды и инструкции по развёртыванию. |
 
