@@ -4,13 +4,55 @@
 Сборка приложения с процессором MapStruct создаёт реализацию `MapperImpl`.
 В существующую команду `convert` и независимый runtime этот профиль не вмешивается.
 
-## Пример
+## Режим ESQL + две XSD
+
+Из корня репозитория (JDK 25 для сборки CLI):
+
+```bash
+mvn -B -pl converter -am package
+fixtures=converter/src/test/resources/esql/mapping/soap
+java -jar converter/target/converter.jar esql-mapstruct \
+  --input "$fixtures/map.esql" \
+  --source-xsd "$fixtures/source.xsd" \
+  --target-xsd "$fixtures/target.xsd" \
+  --output /tmp/esql-xsd-generated
+```
+
+Команда создаёт новый каталог с исходными JAXB-классами, целевыми JAXB-классами, исходником
+`esql.generated.EsqlMapper` и `mapping.properties` с именами сгенерированных Java-типов и корней XML.
+Привязки вручную не нужны. Пакеты по умолчанию: `esql.generated.source` и
+`esql.generated.target`; `--package` меняет общий пакет, `--mapper` — имя класса.
+На стороне приложения DTO требуют Jakarta XML Binding, а сборка маппера — MapStruct API
+и `mapstruct-processor`. Сгенерированный маппер и DTO работают без конвертера.
+В режиме XSD нельзя передавать `--bindings`.
+
+Если у входной или выходной схемы больше одного глобального корня, задайте
+`--source-root '{URI}Request'` или `--target-root '{URI}Result'`. Для корня без namespace
+используйте локальное имя. Исходная XSD может описывать только SOAP payload: известный префикс
+`Envelope/Body` SOAP 1.1 или 1.2 сопоставляется с корнем payload по QName. На исполнении
+сгенерированный маппер принимает JAXB DTO payload, поэтому извлечение из SOAP и JAXB-чтение
+остаётся задачей вызывающего кода. Выходной QName указан в `mapping.properties`; при необходимости
+используйте JAXB `ObjectFactory` или `JAXBElement` для записи документа.
+
+Профиль XSD: строковые листья и вложенные одиночные элементы, последовательности `xs:sequence`.
+Не поддерживаются списки, `xs:choice`, атрибуты, `xsi:nil`, значения `default` и `fixed` и
+сложные схемные привязки вне проверяемого профиля. Наличие обязательных полей проверяется
+консервативно по веткам ESQL. Проверяйте получившийся XML по целевой схеме, в том числе
+ограничения самой XSD и условное создание вложенных элементов; схема не определяет правила ESQL.
+
+Парсер и промежуточная модель вынесены в модуль `esql-mapstruct-core` (Java 21);
+генерация DTO и разрешение локальных схем используют `runtime-lite/xsd-tool`.
+Сквозные тесты используют JAXB DTO из свежей генерации и новую реализацию MapStruct
+с `--release 21`, проверяют входной и выходной XML по двум схемам и отдельно сравнивают
+результат с вручную написанным ожидаемым XML. Проверка с IIB/ACE нужна отдельно.
+
+## Ручной режим с готовыми DTO
 
 Сборка конвертера требует JDK 25. Сгенерированный исходник проверяется с `--release 21`.
 Используем [синтетическое преобразование SOAP](../converter/src/test/resources/esql/mapping/soap/map.esql):
 
 ```bash
-mvn -B -f converter/pom.xml package
+mvn -B -pl converter -am package
 java -jar converter/target/converter.jar esql-mapstruct \
   --input converter/src/test/resources/esql/mapping/soap/map.esql \
   --bindings examples/esql-mapstruct/soap.properties \

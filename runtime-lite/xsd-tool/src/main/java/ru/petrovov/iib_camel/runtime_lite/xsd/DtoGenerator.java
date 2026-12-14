@@ -5,8 +5,13 @@ import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.comments.Comment;
 import com.sun.codemodel.JPackage;
 import com.sun.codemodel.writer.FileCodeWriter;
+import com.sun.tools.xjc.Options;
+import com.sun.tools.xjc.Plugin;
 import com.sun.tools.xjc.api.ErrorListener;
+import com.sun.tools.xjc.api.S2JJAXBModel;
 import com.sun.tools.xjc.api.XJC;
+import com.sun.tools.xjc.outline.Outline;
+import org.xml.sax.ErrorHandler;
 import org.xml.sax.SAXParseException;
 
 import javax.lang.model.SourceVersion;
@@ -17,15 +22,26 @@ import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.function.BiFunction;
 
 final class DtoGenerator {
 
     void generate(SchemaInputs inputs, String packageName, Path destination, PrintWriter diagnostics) throws IOException {
+        generate(inputs, packageName, destination, diagnostics, null);
+    }
+
+    <T> T generate(SchemaInputs inputs, String packageName, Path destination, PrintWriter diagnostics,
+                   BiFunction<S2JJAXBModel, Outline, T> inspect) throws IOException {
         var listener = new XjcDiagnostics(diagnostics);
         var compiler = XJC.createSchemaCompiler();
         compiler.setErrorListener(listener);
         compiler.setEntityResolver(inputs.entityResolver());
         compiler.setDefaultPackageName(packageName);
+        var capture = new OutlineCapture();
+        if (inspect != null) {
+            compiler.forcePackageName(packageName);
+            compiler.getOptions().activePlugins.add(capture);
+        }
         compiler.parseSchema(inputs.entrySource());
         var model = compiler.bind();
         if (model == null || listener.hasErrors) {
@@ -35,6 +51,7 @@ final class DtoGenerator {
         if (listener.hasErrors) {
             throw new IllegalArgumentException("XJC could not generate Java sources");
         }
+        T metadata = inspect == null ? null : inspect.apply(model, capture.outline);
         Files.createDirectory(destination);
         code.build(new FileCodeWriter(destination.toFile(), false, "UTF-8") {
             @Override
@@ -53,6 +70,28 @@ final class DtoGenerator {
             }
         });
         removeComments(destination);
+        return metadata;
+    }
+
+    private static final class OutlineCapture extends Plugin {
+
+        private Outline outline;
+
+        @Override
+        public String getOptionName() {
+            return "Xcapture-dto-outline";
+        }
+
+        @Override
+        public String getUsage() {
+            return getOptionName();
+        }
+
+        @Override
+        public boolean run(Outline result, Options options, ErrorHandler errors) {
+            outline = result;
+            return true;
+        }
     }
 
     private void removeComments(Path destination) throws IOException {

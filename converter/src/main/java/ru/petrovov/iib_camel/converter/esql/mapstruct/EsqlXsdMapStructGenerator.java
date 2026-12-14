@@ -1,0 +1,342 @@
+package ru.petrovov.iib_camel.converter.esql.mapstruct;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import javax.lang.model.SourceVersion;
+
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
+
+public final class EsqlXsdMapStructGenerator {
+
+    private static final String STRING = "java.lang.String";
+    private static final Set<String> INVALID_TYPE_NAMES = Set.of("var", "yield", "record", "sealed", "permits");
+
+    public record Field(List<Step> steps, boolean required) {
+        public Field {
+            steps = List.copyOf(steps);
+        }
+    }
+
+    public record Step(String getter, String setter, String javaType, boolean required) {
+    }
+
+    private record Leaf(Step step, int index) {
+    }
+
+    private static final class Container {
+        private final String javaType;
+        private final int index;
+        private final Map<String, Container> children = new LinkedHashMap<>();
+        private final Map<String, Leaf> leaves = new LinkedHashMap<>();
+        private final Step step;
+
+        private Container(String javaType, int index, Step step) {
+            this.javaType = javaType;
+            this.index = index;
+            this.step = step;
+        }
+
+        private List<Integer> descendants() {
+            var result = new ArrayList<Integer>();
+            leaves.values().forEach(leaf -> result.add(leaf.index()));
+            children.values().forEach(child -> result.addAll(child.descendants()));
+            return result;
+        }
+    }
+
+    private final Map<Path, Integer> reads = new LinkedHashMap<>();
+    private final Map<Path, Integer> writes = new LinkedHashMap<>();
+    private final List<Field> inputs = new ArrayList<>();
+    private final StringBuilder source = new StringBuilder();
+    private final Container output;
+    private final String stateType;
+    private int containerIndex = 1;
+
+    private EsqlXsdMapStructGenerator(String mapperName, String outputType,
+                                      Map<Path, Field> inputBindings, Map<Path, Field> outputBindings) {
+        stateType = mapperName + "State";
+        output = new Container(outputType, 0, null);
+
+        for (var entry : ordered(inputBindings, Root.INPUT)) {
+            reads.put(entry.getKey(), inputs.size());
+            inputs.add(entry.getValue());
+        }
+        for (var entry : ordered(outputBindings, Root.OUTPUT)) {
+            int index = writes.size();
+            addOutput(entry.getValue(), index);
+            writes.put(entry.getKey(), index);
+        }
+    }
+
+    public static String generate(Program program, String packageName, String mapperName, String inputType,
+                                  String outputType, Map<Path, Field> input, Map<Path, Field> output) {
+        if (packageName == null || !SourceVersion.isName(packageName)) {
+            throw new IllegalArgumentException("Invalid package name: " + packageName);
+        }
+        requireIdentifier(mapperName, "mapper");
+        if (INVALID_TYPE_NAMES.contains(mapperName)) {
+            throw new IllegalArgumentException("Invalid mapper name: " + mapperName);
+        }
+        requireType(inputType);
+        requireType(outputType);
+        return new EsqlXsdMapStructGenerator(mapperName, outputType, input, output)
+                .render(program, packageName, mapperName, inputType);
+    }
+
+    private static List<Map.Entry<Path, Field>> ordered(Map<Path, Field> bindings, Root expected) {
+        for (var entry : bindings.entrySet()) {
+            var path = entry.getKey();
+            var field = entry.getValue();
+            if (path == null || path.root() != expected || path.segments().isEmpty()
+                    || path.segments().stream().anyMatch(segment -> segment.namespace() == null
+                            || segment.name() == null || segment.name().isBlank())) {
+                throw new IllegalArgumentException("Invalid " + expected + " binding path: " + path);
+            }
+            if (field == null || field.steps().isEmpty()) {
+                throw new IllegalArgumentException("Missing Java access path: " + path);
+            }
+            for (int i = 0; i < field.steps().size(); i++) {
+                var step = field.steps().get(i);
+                requireIdentifier(step.getter(), "getter");
+                if (expected == Root.OUTPUT) {
+                    requireIdentifier(step.setter(), "setter");
+                    if (!step.setter().startsWith("set") || step.setter().length() == 3) {
+                        throw new IllegalArgumentException("Not a JavaBean setter: " + step.setter());
+                    }
+                }
+                requireType(step.javaType());
+                if (STRING.equals(step.javaType()) != (i == field.steps().size() - 1)) {
+                    throw new IllegalArgumentException("Expected a String leaf through nested JavaBeans: " + path);
+                }
+            }
+        }
+        return bindings.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey(EsqlXsdMapStructGenerator::comparePaths))
+                .toList();
+    }
+
+    private static int comparePaths(Path left, Path right) {
+        var comparator = Comparator.comparing(EsqlMapping.Segment::namespace)
+                .thenComparing(EsqlMapping.Segment::name);
+        int limit = Math.min(left.segments().size(), right.segments().size());
+        for (int i = 0; i < limit; i++) {
+            int comparison = comparator.compare(left.segments().get(i), right.segments().get(i));
+            if (comparison != 0) {
+                return comparison;
+            }
+        }
+        return Integer.compare(left.segments().size(), right.segments().size());
+    }
+
+    private static void requireType(String name) {
+        if (name == null || !name.contains(".") || !SourceVersion.isName(name)
+                || INVALID_TYPE_NAMES.contains(name.substring(name.lastIndexOf('.') + 1))) {
+            throw new IllegalArgumentException("Invalid qualified Java type: " + name);
+        }
+    }
+
+    private static void requireIdentifier(String name, String description) {
+        if (name == null || !SourceVersion.isIdentifier(name) || SourceVersion.isKeyword(name)
+                || name.codePoints().anyMatch(Character::isIdentifierIgnorable)) {
+            throw new IllegalArgumentException("Invalid Java " + description + ": " + name);
+        }
+    }
+
+    private void addOutput(Field field, int leafIndex) {
+        var container = output;
+        for (int i = 0; i < field.steps().size(); i++) {
+            var step = field.steps().get(i);
+            String member = property(step.setter());
+            if (container.leaves.containsKey(member)) {
+                throw new IllegalArgumentException("Duplicate output Java member: " + member);
+            }
+            var child = container.children.get(member);
+            if (i == field.steps().size() - 1) {
+                if (child != null) {
+                    throw new IllegalArgumentException("Conflicting output Java member: " + member);
+                }
+                container.leaves.put(member, new Leaf(step, leafIndex));
+            } else if (child == null) {
+                child = new Container(step.javaType(), containerIndex++, step);
+                container.children.put(member, child);
+                container = child;
+            } else {
+                if (!child.step.equals(step)) {
+                    throw new IllegalArgumentException("Conflicting output Java container: " + member);
+                }
+                container = child;
+            }
+        }
+    }
+
+    private static String property(String setter) {
+        String suffix = setter.substring(3);
+        if (suffix.length() > 1 && Character.isUpperCase(suffix.charAt(0))
+                && Character.isUpperCase(suffix.charAt(1))) {
+            return suffix;
+        }
+        return Character.toLowerCase(suffix.charAt(0)) + suffix.substring(1);
+    }
+
+    private String render(Program program, String packageName, String mapperName, String inputType) {
+        source.append("package ").append(packageName).append(";\n\n")
+                .append("@org.mapstruct.Mapper\n")
+                .append("public abstract class ").append(mapperName).append(" {\n\n")
+                .append("    public final ").append(output.javaType).append(" map(")
+                .append(inputType).append(" input) {\n")
+                .append("        java.util.Objects.requireNonNull(input, \"input\");\n")
+                .append("        var state = new ").append(stateType).append("();\n");
+
+        statements(program.statements(), "        ");
+        source.append("        return create0(state);\n")
+                .append("    }\n\n")
+                .append("    private static boolean sqlEquals(java.lang.String left, java.lang.String right) {\n")
+                .append("        return left != null && left.equals(right);\n")
+                .append("    }\n\n");
+
+        for (int i = 0; i < inputs.size(); i++) {
+            renderRead(i, inputType, inputs.get(i));
+        }
+        renderContainer(output);
+        source.append("    protected static final class ").append(stateType).append(" {\n");
+        for (int i = 0; i < writes.size(); i++) {
+            source.append("        public java.lang.String value").append(i).append(";\n");
+        }
+        return source.append("    }\n}\n").toString();
+    }
+
+    private void renderRead(int index, String inputType, Field field) {
+        source.append("    private static java.lang.String read").append(index)
+                .append('(').append(inputType).append(" input) {\n");
+        var receiver = "input";
+        for (int i = 0; i < field.steps().size(); i++) {
+            var getter = field.steps().get(i).getter();
+            if (i == field.steps().size() - 1) {
+                source.append("        return ").append(receiver).append('.').append(getter).append("();\n");
+            } else {
+                var variable = "part" + i;
+                source.append("        var ").append(variable).append(" = ").append(receiver)
+                        .append('.').append(getter).append("();\n")
+                        .append("        if (").append(variable).append(" == null) {\n")
+                        .append("            return null;\n")
+                        .append("        }\n");
+                receiver = variable;
+            }
+        }
+        source.append("    }\n\n");
+    }
+
+    private void renderContainer(Container container) {
+        source.append("    private ").append(container.javaType).append(" create").append(container.index)
+                .append('(').append(stateType).append(" state) {\n")
+                .append("        var target = new ").append(container.javaType).append("();\n");
+        if (!container.leaves.isEmpty()) {
+            source.append("        apply").append(container.index).append("(state, target);\n");
+        }
+        for (var child : container.children.values()) {
+            var nonNull = child.descendants().stream()
+                    .map(index -> "state.value" + index + " != null")
+                    .toList();
+            source.append("        if (").append(String.join(" || ", nonNull)).append(") {\n")
+                    .append("            target.").append(child.step.setter()).append("(create")
+                    .append(child.index).append("(state));\n")
+                    .append("        }\n");
+        }
+        source.append("        return target;\n")
+                .append("    }\n\n");
+
+        if (!container.leaves.isEmpty()) {
+            source.append("    @org.mapstruct.BeanMapping(ignoreByDefault = true)\n");
+            for (var entry : container.leaves.entrySet()) {
+                source.append("    @org.mapstruct.Mapping(target = \"").append(entry.getKey())
+                        .append("\", source = \"state.value").append(entry.getValue().index()).append("\")\n");
+            }
+            source.append("    protected abstract void apply").append(container.index)
+                    .append('(').append(stateType).append(" state, @org.mapstruct.MappingTarget ")
+                    .append(container.javaType).append(" target);\n\n");
+        }
+
+        container.children.values().forEach(this::renderContainer);
+    }
+
+    private void statements(List<Statement> statements, String indent) {
+        for (Statement statement : statements) {
+            var position = statement.position();
+            switch (statement) {
+                case Assign assign -> source.append(indent)
+                        .append(output(assign.target(), position)).append(" = ")
+                        .append(expression(assign.value(), position)).append(";\n");
+                case Branch branch -> {
+                    source.append(indent).append("if (sqlEquals(")
+                            .append(expression(branch.left(), position)).append(", ")
+                            .append(expression(branch.right(), position)).append(")) {\n");
+                    statements(branch.whenTrue(), indent + "    ");
+                    if (!branch.whenFalse().isEmpty()) {
+                        source.append(indent).append("} else {\n");
+                        statements(branch.whenFalse(), indent + "    ");
+                    }
+                    source.append(indent).append("}\n");
+                }
+            }
+        }
+    }
+
+    private String expression(Value value, Position position) {
+        return switch (value) {
+            case Text text -> literal(text.value());
+            case Read read -> read.path().root() == Root.OUTPUT
+                    ? output(read.path(), position)
+                    : "read" + bound(reads, read.path(), position) + "(input)";
+        };
+    }
+
+    private String output(Path path, Position position) {
+        return "state.value" + bound(writes, path, position);
+    }
+
+    private static int bound(Map<Path, Integer> bindings, Path path, Position position) {
+        var index = bindings.get(path);
+        if (index == null) {
+            throw new IllegalArgumentException(position.line() + ":" + position.column()
+                    + ": Unbound " + path.root() + " path: " + path);
+        }
+        return index;
+    }
+
+    private static String literal(String text) {
+        var result = new StringBuilder("\"");
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '"' -> result.append("\\\"");
+                case '\\' -> result.append("\\\\");
+                case '\n' -> result.append("\\n");
+                case '\r' -> result.append("\\r");
+                case '\t' -> result.append("\\t");
+                default -> {
+                    if (Character.isISOControl(c)) {
+                        result.append("\\%03o".formatted((int) c));
+                    } else if (Character.isSurrogate(c)) {
+                        result.append("\\u%04x".formatted((int) c));
+                    } else {
+                        result.append(c);
+                    }
+                }
+            }
+        }
+        return result.append('"').toString();
+    }
+}

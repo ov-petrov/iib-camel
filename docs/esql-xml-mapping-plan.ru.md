@@ -75,7 +75,7 @@ AST хранит позиции исходного текста. После ра
 Проверка конвертера и существующего compatibility-набора с JDK 25:
 
 ```bash
-mvn -B -f converter/pom.xml clean test
+mvn -B -pl converter -am clean test
 mvn -B -pl converter,compatibility-tests/legacy-runtime -am verify
 ```
 

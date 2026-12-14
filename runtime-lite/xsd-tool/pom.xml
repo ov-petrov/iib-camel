@@ -59,7 +59,7 @@
   </dependencies>
 
   <build>
-    <finalName>xsd-tool</finalName>
+    <finalName>xsd-tool-lib</finalName>
 
     <resources>
       <resource>
@@ -87,6 +87,7 @@
               <goal>shade</goal>
             </goals>
             <configuration>
+              <outputFile>${project.build.directory}/xsd-tool.jar</outputFile>
               <createDependencyReducedPom>false</createDependencyReducedPom>
               <filters>
                 <filter>
@@ -132,7 +133,7 @@
         <artifactId>maven-failsafe-plugin</artifactId>
         <configuration>
           <systemPropertyVariables>
-            <xsd-tool.jar>${project.build.directory}/${project.build.finalName}.jar</xsd-tool.jar>
+            <xsd-tool.jar>${project.build.directory}/xsd-tool.jar</xsd-tool.jar>
           </systemPropertyVariables>
         </configuration>
       </plugin>

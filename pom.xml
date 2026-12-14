@@ -32,6 +32,8 @@
   </scm>
 
   <modules>
+    <module>esql-mapstruct-core</module>
+    <module>runtime-lite/xsd-tool</module>
     <module>converter</module>
     <module>runtime</module>
     <module>runtime-lite</module>

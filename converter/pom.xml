@@ -23,6 +23,17 @@
 
   <dependencies>
     <dependency>
+      <groupId>ru.petrovov.iib_camel</groupId>
+      <artifactId>esql-mapstruct-core</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>ru.petrovov.iib_camel</groupId>
+      <artifactId>iib-camel-runtime-lite-xsd-tool</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+
+    <dependency>
       <groupId>tools.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
     </dependency>
