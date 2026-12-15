@@ -15,12 +15,17 @@ final class EsqlFieldMappings {
     final EsqlStringJava strings = new EsqlStringJava();
     private final String inputType;
     private final Function<Path, Field> binding;
-    private final Set<String> names = new HashSet<>();
+    private final Set<String> names;
     private final StringBuilder methods = new StringBuilder();
 
     EsqlFieldMappings(String inputType, Function<Path, Field> binding) {
+        this(inputType, binding, new HashSet<>());
+    }
+
+    private EsqlFieldMappings(String inputType, Function<Path, Field> binding, Set<String> names) {
         this.inputType = inputType;
         this.binding = binding;
+        this.names = names;
     }
 
     static String target(Field field) {
@@ -96,6 +101,71 @@ final class EsqlFieldMappings {
             out.append(", nullValuePropertyMappingStrategy = org.mapstruct.NullValuePropertyMappingStrategy.SET_TO_NULL");
         }
         out.append(")\n");
+    }
+
+    void appendGrouped(StringBuilder out, Map<Field, List<Statement>> groups, boolean updating,
+                       boolean preserveParents) {
+        var candidates = new LinkedHashMap<Step, List<Field>>();
+        for (var field : groups.keySet()) {
+            candidates.computeIfAbsent(field.steps().getFirst(), ignored -> new ArrayList<>()).add(field);
+        }
+        for (var fields : candidates.values()) {
+            if (!appendNested(out, fields, groups, updating)) {
+                fields.forEach(field -> append(out, field, groups.get(field), false, preserveParents));
+            }
+        }
+    }
+
+    private boolean appendNested(StringBuilder out, List<Field> fields, Map<Field, List<Statement>> rules,
+                                 boolean updating) {
+        if (fields.size() < 2) {
+            return false;
+        }
+        var targetParent = fields.getFirst().steps().getFirst();
+        Step sourceParent = null;
+        var relativeSources = new LinkedHashMap<Path, Field>();
+        var relativeTargets = new LinkedHashMap<Field, List<Statement>>();
+        for (var field : fields) {
+            var group = rules.get(field);
+            if (field.steps().size() < 2 || group.size() != 1 || !(group.getFirst() instanceof Assign assign)
+                    || !(assign.value() instanceof Read read)) {
+                return false;
+            }
+            var from = binding.apply(read.path());
+            if (from.steps().size() < 2 || (sourceParent != null && !sourceParent.equals(from.steps().getFirst()))) {
+                return false;
+            }
+            sourceParent = from.steps().getFirst();
+            relativeSources.put(read.path(), relative(from));
+            relativeTargets.put(relative(field), group);
+        }
+        String name = uniqueName("map", new Field(List.of(targetParent), targetParent.required()));
+        out.append("    @Mapping(target = ").append(stringLiteral(property(targetParent.setter())))
+                .append(", source = ").append(stringLiteral(property(sourceParent.getter())))
+                .append(", qualifiedByName = ").append(stringLiteral(name));
+        if (updating) {
+            out.append(", nullValuePropertyMappingStrategy = org.mapstruct.NullValuePropertyMappingStrategy.IGNORE");
+        }
+        out.append(")\n");
+        var nested = new EsqlFieldMappings(sourceParent.javaType(), relativeSources::get, names);
+        methods.append("\n    @Named(").append(stringLiteral(name)).append(")\n")
+                .append("    @BeanMapping(ignoreByDefault = true)\n");
+        nested.appendGrouped(methods, relativeTargets, updating, false);
+        methods.append("    protected abstract ");
+        if (updating) {
+            methods.append("void ").append(name).append('(').append(sourceParent.javaType())
+                    .append(" input, @MappingTarget ").append(targetParent.javaType()).append(" target);\n");
+        } else {
+            methods.append(targetParent.javaType()).append(' ').append(name).append('(')
+                    .append(sourceParent.javaType()).append(" input);\n");
+        }
+        methods.append(nested.methods());
+        return true;
+    }
+
+    private static Field relative(Field field) {
+        var steps = field.steps().subList(1, field.steps().size());
+        return new Field(steps, steps.stream().allMatch(Step::required));
     }
 
     private void collectInputs(List<Statement> statements, Set<Field> inputs) {

@@ -1359,6 +1359,77 @@ class EsqlXsdMapStructEndToEndTest {
         }
     }
 
+    @Test
+    void draftUsesNamedDtoMethodsAndPreservesNestedXmlAcrossManualRegions() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Gallery CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE original REFERENCE TO InputRoot.XMLNSC.Exhibit;
+                  DECLARE result REFERENCE TO OutputRoot.XMLNSC.CatalogEntry;
+                  SET result.Panel.Presentation.Credit.Caption = original.Panel.Presentation.Credit."Display-Text";
+                  SET result.Panel.Presentation.Credit.Role = original.Panel.Presentation.Credit.Role;
+                  SET result.Panel.Configuration.Layout = original.Panel.Configuration.Layout;
+                  SET result.Panel.Configuration.Theme = original.Panel.Configuration.Theme;
+                  CALL ManualReview();
+                  SET result.Panel.Presentation.Credit.Language = original.Panel.Presentation.Credit.Language;
+                  SET result.Panel.Presentation.Credit.Region = original.Panel.Presentation.Credit.Region;
+                  RETURN TRUE;
+                END; END MODULE;
+                """, nestedDtoSchema("Exhibit", "Display-Text"), nestedDtoSchema("CatalogEntry", "Caption"));
+
+        var result = generate(generation, "--draft-mapper");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertDraftXml(generation, new QName("Exhibit"), new QName("CatalogEntry"),
+                example("""
+                        <Exhibit><Panel><Presentation><Credit><Display-Text>Sunrise</Display-Text><Role>curator</Role><Language>en</Language><Region>west</Region>
+                        </Credit></Presentation><Configuration><Layout>grid</Layout><Theme>blue</Theme></Configuration></Panel></Exhibit>
+                        """, """
+                        <CatalogEntry><Panel><Presentation><Credit><Caption>Sunrise</Caption><Role>curator</Role><Language>en</Language><Region>west</Region>
+                        </Credit></Presentation><Configuration><Layout>grid</Layout><Theme>blue</Theme></Configuration></Panel></CatalogEntry>
+                        """),
+                example("<Exhibit><Panel><Presentation><Credit><Language/>"
+                                + "</Credit></Presentation></Panel></Exhibit>",
+                        "<CatalogEntry><Panel><Presentation><Credit><Language/>"
+                                + "</Credit></Presentation></Panel></CatalogEntry>"),
+                example("<Exhibit/>", "<CatalogEntry/>"));
+
+        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        for (String property : List.of("panel", "presentation", "credit", "configuration")) {
+            assertTrue(java.contains("@Mapping(target = \"" + property + "\", source = \"" + property
+                    + "\", qualifiedByName = "), java);
+        }
+        assertTrue(java.contains("@Mapping(target = \"caption\", source = \"displayText\""), java);
+        assertTrue(java.contains("@Mapping(target = \"language\", source = \"language\""), java);
+        assertFalse(java.contains("@Mapping(target = \"panel.presentation.credit.caption\""), java);
+        for (String type : List.of("Panel", "Presentation", "Credit", "Configuration")) {
+            assertTrue(java.lines().anyMatch(line -> line.contains("abstract ") && line.contains("." + type)
+                    && line.contains("esql.generated.source.") && line.contains("esql.generated.target.")
+                    && line.substring(line.indexOf("esql.generated.source.")).contains("." + type)), java);
+        }
+    }
+
+    private static String nestedDtoSchema(String root, String caption) {
+        return """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="%s"><xs:complexType><xs:sequence>
+                    <xs:element name="Panel" minOccurs="0"><xs:complexType><xs:sequence>
+                      <xs:element name="Presentation" minOccurs="0"><xs:complexType><xs:sequence>
+                        <xs:element name="Credit" minOccurs="0"><xs:complexType><xs:sequence>
+                          <xs:element name="%s" type="xs:string" minOccurs="0"/>
+                          <xs:element name="Role" type="xs:string" minOccurs="0"/>
+                          <xs:element name="Language" type="xs:string" minOccurs="0"/>
+                          <xs:element name="Region" type="xs:string" minOccurs="0"/>
+                        </xs:sequence></xs:complexType></xs:element>
+                      </xs:sequence></xs:complexType></xs:element>
+                      <xs:element name="Configuration" minOccurs="0"><xs:complexType><xs:sequence>
+                        <xs:element name="Layout" type="xs:string" minOccurs="0"/>
+                        <xs:element name="Theme" type="xs:string" minOccurs="0"/>
+                      </xs:sequence></xs:complexType></xs:element>
+                    </xs:sequence></xs:complexType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """.formatted(root, caption);
+    }
+
     private static String gallerySchema(String root, String piece, String info, String name, String code) {
         return """
                 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">

@@ -177,7 +177,11 @@ public final class EsqlXsdMapStructGenerator {
             source.append(cleanup).append("        return target;\n");
         }
         source.append("    }\n\n    @BeanMapping(ignoreByDefault = true)\n");
-        independent.forEach((field, rules) -> mappings.append(source, field, rules, hasValues));
+        if (hasValues) {
+            independent.forEach((field, rules) -> mappings.append(source, field, rules, true));
+        } else {
+            mappings.appendGrouped(source, independent, false, false);
+        }
         computed.forEach((path, member) -> source.append("    @Mapping(target = \"")
             .append(EsqlFieldMappings.target(bindings.get(path))).append("\", source = \"computed.")
             .append(member).append("\")\n"));

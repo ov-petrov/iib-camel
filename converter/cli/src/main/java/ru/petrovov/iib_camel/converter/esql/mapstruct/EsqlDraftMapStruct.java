@@ -315,8 +315,8 @@ public final class EsqlDraftMapStruct {
             mappingMethods.append(", nullValuePropertyMappingStrategy = org.mapstruct.NullValuePropertyMappingStrategy.IGNORE");
         }
         mappingMethods.append(")\n");
+        mappings.appendGrouped(mappingMethods, groups, updating, preserveParents);
         groups.forEach((field, rules) -> {
-            mappings.append(mappingMethods, field, rules, false, preserveParents);
             if (preserveParents && field.steps().size() > 1 && nullableParent(rules)) {
                 clearPrevious(field, source, indent);
             }
