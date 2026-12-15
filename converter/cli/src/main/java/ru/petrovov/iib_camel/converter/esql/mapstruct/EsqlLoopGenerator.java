@@ -16,8 +16,13 @@ import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.At;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Bind;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Cardinality;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Coalesce;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Condition;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.DeclareInt;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.EnvironmentAssign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.EnvironmentBind;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.EnvironmentCreate;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.EnvironmentRead;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.ForEach;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.IntegerValue;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.NullValue;
@@ -32,8 +37,10 @@ import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Step;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Text;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Value;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Variable;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Segment;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlXsdMapStructCompiler.EnvironmentFacts;
 import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.Model;
 import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.NodeStep;
 
@@ -94,28 +101,47 @@ final class EsqlLoopGenerator {
     private final Model source;
     private final Model target;
     private final Map<WriteKey, String> writes = new LinkedHashMap<>();
+    private final Set<String> environmentKeys;
+    private EnvironmentFacts environment = new EnvironmentFacts();
+    private boolean usesEnvironment;
     private String scalarType;
     private int sequence;
 
-    private EsqlLoopGenerator(Model source, Model target) {
+    private EsqlLoopGenerator(Model source, Model target, Set<String> environmentKeys) {
         this.source = source;
         this.target = target;
+        this.environmentKeys = environmentKeys;
     }
 
-    static String generate(Program program, String packageName, String mapperName, Model source, Model target) {
-        return new EsqlLoopGenerator(source, target).render(program, packageName, mapperName);
+    static String generate(Program program, String packageName, String mapperName, Model source, Model target,
+                           Set<String> environmentKeys) {
+        return new EsqlLoopGenerator(source, target, environmentKeys).render(program, packageName, mapperName);
     }
 
     private String render(Program program, String packageName, String mapperName) {
         scalarType = mapperName + "ScalarValue";
+        statements(program.statements(), new Scope(), "        ");
+        String body = code.toString();
+        code.setLength(0);
         line("", "package " + packageName + ";");
         line("", "");
         line("", "@org.mapstruct.Mapper");
         line("", "public abstract class " + mapperName + " {");
         line("    ", "public final " + target.javaType() + " map(" + source.javaType() + " input) {");
+        if (usesEnvironment) {
+            if (mapperName.equals("WorkEnvironment")) {
+                throw new IllegalArgumentException("Mapper name conflicts with generated WorkEnvironment class");
+            }
+            line("        ", "return map(input, java.util.Map.of());");
+            line("    ", "}");
+            line("", "");
+            line("    ", "public final " + target.javaType() + " map(" + source.javaType() + " input, "
+                    + "java.util.Map<java.lang.String, java.lang.String> environment) {");
+            line("        ", "var workEnvironment = new WorkEnvironment(environment);");
+        }
         line("        ", "java.util.Objects.requireNonNull(input, \"input\");");
         line("        ", "var target = new " + target.javaType() + "();");
-        statements(program.statements(), new Scope(), "        ");
+        code.append(body);
         if (writes.isEmpty() && program.statements().stream().noneMatch(EsqlLoopGenerator::containsAppend)) {
             throw error(new Position(1, 1), "No supported XML payload writes in loop mapping");
         }
@@ -123,6 +149,9 @@ final class EsqlLoopGenerator {
         line("        ", "return target;");
         line("    ", "}");
         writeMethods();
+        if (usesEnvironment) {
+            EsqlEnvironmentJava.appendTo(code);
+        }
         code.append(HELPERS);
         line("", "}");
         return code.toString();
@@ -151,8 +180,33 @@ final class EsqlLoopGenerator {
                         + typed(assign.value(), Type.INTEGER, scope, assign.position()) + ";");
                 case Bind bind -> bind(bind, scope, indent);
                 case Append append -> append(append, scope, indent);
+                case EnvironmentBind bind -> {
+                    environment.bind(bind.alias(), bind.path(), bind.position(), environmentKeys);
+                    line(indent, "workEnvironment.bind(" + literal(bind.alias()) + ", "
+                            + arguments(bind.path()) + ");");
+                }
+                case EnvironmentCreate create -> {
+                    environment.create(create.alias(), create.path(), create.position());
+                    line(indent, "workEnvironment.create(" + EsqlEnvironmentJava.stringLiteral(create.alias())
+                            + ", " + arguments(create.path()) + ");");
+                }
+                case EnvironmentAssign assign -> {
+                    String value = typed(assign.value(), Type.TEXT, scope, assign.position());
+                    if (assign.value() instanceof NullValue) {
+                        environment.delete(assign.path(), assign.position());
+                    } else {
+                        environment.write(assign.path(), assign.position(), assign.value() instanceof Text
+                                || assign.value() instanceof Coalesce);
+                    }
+                    line(indent, "workEnvironment.write(" + value + ", " + arguments(assign.path()) + ");");
+                }
             }
         }
+    }
+
+    private String arguments(EnvironmentPath path) {
+        usesEnvironment = true;
+        return EsqlEnvironmentJava.arguments(path.alias(), path.segments());
     }
 
     private void foreach(ForEach loop, Scope scope, String indent) {
@@ -165,7 +219,9 @@ final class EsqlLoopGenerator {
         var inner = scope.child();
         inner.references().put(loop.item(), repeated.item(item));
         line(indent, "for (var " + item + " : " + repeated.read() + ") {");
+        var empty = environment.copy();
         statements(loop.body(), inner, indent + "    ");
+        environment.merge(empty, loop.position());
         line(indent, "}");
     }
 
@@ -183,11 +239,15 @@ final class EsqlLoopGenerator {
 
     private void branch(Branch branch, Scope scope, String indent) {
         line(indent, "if (" + condition(branch.condition(), scope) + ") {");
+        var otherwise = environment.copy();
         statements(branch.whenTrue(), scope.child(), indent + "    ");
+        var onMatch = environment;
+        environment = otherwise;
         if (!branch.whenFalse().isEmpty()) {
             line(indent, "} else {");
             statements(branch.whenFalse(), scope.child(), indent + "    ");
         }
+        environment.merge(onMatch, branch.position());
         line(indent, "}");
     }
 
@@ -404,6 +464,19 @@ final class EsqlLoopGenerator {
                     throw error(position, "A scalar XML read requires an xs:string element: " + cursor.path());
                 }
                 yield new Expression(cursor.java(), Type.TEXT);
+            }
+            case EnvironmentRead read -> {
+                var paths = environment.keys(read.path(), position);
+                if (paths.contains("")) {
+                    throw error(position, "Cannot read the Environment root as a scalar");
+                }
+                paths.stream().filter(key -> !environment.written(key)).forEach(environmentKeys::add);
+                yield new Expression("workEnvironment.read(" + arguments(read.path()) + ")", Type.TEXT);
+            }
+            case Coalesce coalesce -> {
+                var primary = typed(coalesce.primary(), Type.TEXT, scope, position);
+                yield new Expression("java.util.Objects.requireNonNullElse(" + primary + ", "
+                        + literal(coalesce.fallback().value()) + ")", Type.TEXT);
             }
             case Arithmetic arithmetic -> {
                 var operator = switch (arithmetic.operator()) {

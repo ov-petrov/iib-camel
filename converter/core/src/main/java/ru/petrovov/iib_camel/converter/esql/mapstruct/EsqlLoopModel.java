@@ -2,6 +2,7 @@ package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
 import java.util.List;
 
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Segment;
 
@@ -42,7 +43,8 @@ public final class EsqlLoopModel {
     public record At(Value index) implements Index {
     }
 
-    public sealed interface Statement permits ForEach, Repeat, Branch, Assign, DeclareInt, AssignInt, Bind, Append {
+    public sealed interface Statement permits ForEach, Repeat, Branch, Assign, DeclareInt, AssignInt, Bind, Append,
+            EnvironmentBind, EnvironmentCreate, EnvironmentAssign {
         Position position();
     }
 
@@ -78,13 +80,23 @@ public final class EsqlLoopModel {
     public record Bind(Position position, String symbol, Ref target) implements Statement {
     }
 
+    public record EnvironmentBind(Position position, String alias, EnvironmentPath path) implements Statement {
+    }
+
+    public record EnvironmentCreate(Position position, EnvironmentPath path, String alias) implements Statement {
+    }
+
+    public record EnvironmentAssign(Position position, EnvironmentPath path, Value value) implements Statement {
+    }
+
     public record Append(Position position, Ref parent, Segment child, String alias) implements Statement {
     }
 
     public record Condition(Position position, Value left, String operator, Value right) {
     }
 
-    public sealed interface Value permits Text, IntegerValue, Read, Variable, Cardinality, Arithmetic, NullValue {
+    public sealed interface Value permits Text, IntegerValue, Read, Variable, Cardinality, Arithmetic, NullValue,
+            EnvironmentRead, Coalesce {
     }
 
     public record Text(String value) implements Value {
@@ -94,6 +106,12 @@ public final class EsqlLoopModel {
     }
 
     public record Read(Ref path) implements Value {
+    }
+
+    public record EnvironmentRead(EnvironmentPath path) implements Value {
+    }
+
+    public record Coalesce(Value primary, Text fallback) implements Value {
     }
 
     public record Variable(String symbol) implements Value {

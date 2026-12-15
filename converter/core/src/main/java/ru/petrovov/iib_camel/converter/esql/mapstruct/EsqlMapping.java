@@ -30,11 +30,26 @@ public final class EsqlMapping {
         }
     }
 
-    public sealed interface Statement permits Assign, Branch {
+    public sealed interface Statement permits Assign, Branch, EnvironmentBind, EnvironmentCreate, EnvironmentAssign {
         Position position();
     }
 
     public record Assign(Position position, Path target, Value value) implements Statement {
+    }
+
+    public record EnvironmentPath(String alias, List<String> segments) {
+        public EnvironmentPath {
+            segments = List.copyOf(segments);
+        }
+    }
+
+    public record EnvironmentBind(Position position, String alias, EnvironmentPath path) implements Statement {
+    }
+
+    public record EnvironmentCreate(Position position, EnvironmentPath path, String alias) implements Statement {
+    }
+
+    public record EnvironmentAssign(Position position, EnvironmentPath path, Value value) implements Statement {
     }
 
     public record Branch(Position position, Value left, Value right,
@@ -45,7 +60,7 @@ public final class EsqlMapping {
         }
     }
 
-    public sealed interface Value permits Text, Read, EnvironmentRead, Coalesce, Lookup {
+    public sealed interface Value permits Text, Read, EnvironmentRead, Coalesce, Lookup, NullValue {
     }
 
     public record Text(String value) implements Value {
@@ -54,7 +69,17 @@ public final class EsqlMapping {
     public record Read(Path path) implements Value {
     }
 
-    public record EnvironmentRead(String key) implements Value {
+    public record NullValue() implements Value {
+    }
+
+    public record EnvironmentRead(EnvironmentPath path) implements Value {
+        public EnvironmentRead(String key) {
+            this(new EnvironmentPath(null, List.of(key.split("\\."))));
+        }
+
+        public String key() {
+            return String.join(".", path.segments());
+        }
     }
 
     public record Coalesce(Value primary, Text fallback) implements Value {

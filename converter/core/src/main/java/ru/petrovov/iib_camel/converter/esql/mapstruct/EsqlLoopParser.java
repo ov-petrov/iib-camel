@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowTokens.Token;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.*;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Segment;
 
@@ -20,16 +21,17 @@ public final class EsqlLoopParser {
 
     private static final Pattern IDENTIFIER = Pattern.compile("[\\p{L}_][\\p{L}\\p{N}_]*");
     private static final Pattern XML_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]*");
+    private static final Pattern ENVIRONMENT_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_-]*");
     private static final Pattern DIGITS = Pattern.compile("[0-9]+");
     private static final int MAX_DEPTH = 128;
     private static final Set<String> RESERVED = Set.of(
             "INPUTROOT", "OUTPUTROOT", "ENVIRONMENT", "LOCALENVIRONMENT", "DATABASE",
             "DECLARE", "REFERENCE", "NAMESPACE", "TO", "INTEGER", "BEGIN", "END", "CREATE",
             "SET", "RETURN", "FOR", "AS", "DO", "REPEAT", "UNTIL", "IF", "THEN", "ELSE",
-            "ELSEIF", "TRUE", "FALSE", "NULL", "CARDINALITY");
+            "ELSEIF", "TRUE", "FALSE", "NULL", "CARDINALITY", "COALESCE");
 
     private enum Kind {
-        INPUT, OUTPUT, INTEGER, NAMESPACE
+        INPUT, OUTPUT, INTEGER, NAMESPACE, ENVIRONMENT
     }
 
     private record Local(Kind kind, String symbol) {
@@ -89,7 +91,7 @@ public final class EsqlLoopParser {
             } else if (accept("SET")) {
                 statements.add(assignment(position));
             } else if (accept("CREATE")) {
-                statements.add(append(position));
+                statements.add(accept("FIELD") ? createEnvironment(position) : append(position));
             } else if (accept("FOR")) {
                 var name = identifier();
                 expect("AS");
@@ -150,6 +152,13 @@ public final class EsqlLoopParser {
             statements.add(new DeclareInt(position, symbol, initial));
         } else {
             expect("REFERENCE", "TO");
+            if (environmentReference()) {
+                var path = environmentPath(true);
+                String symbol = "e" + sequence++;
+                declare(name, new Local(Kind.ENVIRONMENT, symbol));
+                statements.add(new EnvironmentBind(position, symbol, path));
+                return;
+            }
             var origin = origin(current());
             var target = reference(false, 0);
             String symbol = "ref" + sequence++;
@@ -159,6 +168,11 @@ public final class EsqlLoopParser {
     }
 
     private Statement assignment(Position position) {
+        if (environmentReference()) {
+            var target = environmentPath(false);
+            expect("=");
+            return new EnvironmentAssign(position, target, value(0));
+        }
         var local = lookup(current().text());
         if (local != null && local.kind() == Kind.INTEGER) {
             index++;
@@ -168,6 +182,49 @@ public final class EsqlLoopParser {
         var target = output();
         expect("=");
         return new Assign(position, target, value(0));
+    }
+
+    private boolean environmentReference() {
+        var local = lookup(current().text());
+        return at("Environment") || local != null && local.kind() == Kind.ENVIRONMENT;
+    }
+
+    private EnvironmentPath environmentPath(boolean allowRoot) {
+        if (!environmentReference()) {
+            throw current().error("expected an Environment path");
+        }
+        var local = lookup(current().text());
+        index++;
+        var fields = new ArrayList<String>();
+        while (accept(".")) {
+            var field = current();
+            var name = fieldName();
+            if (!ENVIRONMENT_NAME.matcher(name).matches()) {
+                throw field.error("expected a static Environment field name without dots");
+            }
+            fields.add(name);
+        }
+        if (at("[") || at(":")) {
+            throw current().error("Environment fields do not support indexing or namespaces");
+        }
+        if (local == null && !allowRoot && fields.isEmpty()) {
+            throw current().error("expected an Environment field");
+        }
+        return new EnvironmentPath(local == null ? null : local.symbol(), fields);
+    }
+
+    private EnvironmentCreate createEnvironment(Position position) {
+        var path = environmentPath(false);
+        String alias = null;
+        if (accept("AS")) {
+            var name = identifier();
+            var local = lookup(name.text());
+            if (local == null || local.kind() != Kind.ENVIRONMENT) {
+                throw name.error("AS requires a declared Environment reference");
+            }
+            alias = local.symbol();
+        }
+        return new EnvironmentCreate(position, path, alias);
     }
 
     private Append append(Position position) {
@@ -220,6 +277,17 @@ public final class EsqlLoopParser {
 
     private Value atom(int depth) {
         var start = current();
+        if (environmentReference()) {
+            return new EnvironmentRead(environmentPath(false));
+        }
+        if (accept("COALESCE")) {
+            expect("(");
+            var primary = value(depth + 1);
+            expect(",");
+            var fallback = new Text(literal());
+            expect(")");
+            return new Coalesce(primary, fallback);
+        }
         if (accept("CARDINALITY")) {
             expect("(");
             var collection = reference(true, depth);
@@ -266,7 +334,8 @@ public final class EsqlLoopParser {
             return Kind.OUTPUT;
         }
         var local = lookup(head.text());
-        if (local == null || local.kind() == Kind.INTEGER || local.kind() == Kind.NAMESPACE) {
+        if (local == null || local.kind() == Kind.INTEGER || local.kind() == Kind.NAMESPACE
+                || local.kind() == Kind.ENVIRONMENT) {
             throw head.error("unknown XML reference " + head.text());
         }
         return local.kind();

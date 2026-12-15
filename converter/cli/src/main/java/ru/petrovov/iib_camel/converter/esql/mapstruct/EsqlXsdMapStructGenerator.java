@@ -12,8 +12,13 @@ import javax.lang.model.SourceVersion;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.NullValue;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
@@ -76,6 +81,7 @@ public final class EsqlXsdMapStructGenerator {
     private final EsqlLookupPlan lookups;
     private final Map<Lookup, String> lookupMethods = new LinkedHashMap<>();
     private int containerIndex = 1;
+    private boolean workspace;
 
     private EsqlXsdMapStructGenerator(String mapperName, String outputType,
                                       Map<Path, Field> inputBindings, Map<Path, Field> outputBindings,
@@ -231,6 +237,14 @@ public final class EsqlXsdMapStructGenerator {
                 .append("        java.util.Objects.requireNonNull(input, \"input\");\n")
                 .append("        var state = new ").append(stateType).append("();\n");
 
+        workspace = usesWorkspace(program.statements());
+        if (workspace) {
+            if (mapperName.equals("WorkEnvironment")) {
+                throw new IllegalArgumentException("Mapper name conflicts with generated WorkEnvironment class");
+            }
+            source.append("        var workEnvironment = new WorkEnvironment(")
+                    .append(environment ? "environment" : "null").append(");\n");
+        }
         if (!lookupMethods.isEmpty()) {
             source.append("        java.util.Objects.requireNonNull(lookups, \"lookups\");\n");
         }
@@ -241,6 +255,9 @@ public final class EsqlXsdMapStructGenerator {
                 .append("        return left != null && left.equals(right);\n")
                 .append("    }\n\n");
 
+        if (workspace) {
+            EsqlEnvironmentJava.appendTo(source);
+        }
         lookups.hooks().forEach(this::renderLookup);
         for (int i = 0; i < inputs.size(); i++) {
             renderRead(i, inputType, inputs.get(i));
@@ -326,10 +343,37 @@ public final class EsqlXsdMapStructGenerator {
         container.children.values().forEach(this::renderContainer);
     }
 
+    private static boolean usesWorkspace(List<Statement> statements) {
+        for (var statement : statements) {
+            if (statement instanceof EnvironmentBind || statement instanceof EnvironmentCreate
+                    || statement instanceof EnvironmentAssign) {
+                return true;
+            }
+            if (statement instanceof Branch branch
+                    && (usesWorkspace(branch.whenTrue()) || usesWorkspace(branch.whenFalse()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String arguments(EnvironmentPath path) {
+        return EsqlEnvironmentJava.arguments(path.alias(), path.segments());
+    }
+
     private void statements(List<Statement> statements, String indent) {
         for (Statement statement : statements) {
             var position = statement.position();
             switch (statement) {
+                case EnvironmentCreate create -> source.append(indent).append("workEnvironment.create(")
+                        .append(create.alias() == null ? "null" : literal(create.alias())).append(", ")
+                        .append(arguments(create.path())).append(");\n");
+                case EnvironmentBind bind -> source.append(indent).append("workEnvironment.bind(")
+                        .append(literal(bind.alias())).append(", ")
+                        .append(arguments(bind.path())).append(");\n");
+                case EnvironmentAssign assign -> source.append(indent).append("workEnvironment.write(")
+                        .append(expression(assign.value(), position)).append(", ")
+                        .append(arguments(assign.path())).append(");\n");
                 case Assign assign -> {
                     var copy = copies.get(assign);
                     if (copy == null) {
@@ -393,7 +437,10 @@ public final class EsqlXsdMapStructGenerator {
     private String expression(Value value, Position position) {
         return switch (value) {
             case Text text -> literal(text.value());
-            case EnvironmentRead read -> "environment.get(" + literal(read.key()) + ")";
+            case NullValue ignored -> "null";
+            case EnvironmentRead read -> workspace
+                    ? "workEnvironment.read(" + arguments(read.path()) + ")"
+                    : "environment.get(" + literal(read.key()) + ")";
             case Lookup lookup -> lookupMethods.get(lookup) + "(lookups, "
                     + String.join(", ", lookup.keys().stream()
                             .map(key -> expression(key.value(), lookup.position())).toList()) + ")";

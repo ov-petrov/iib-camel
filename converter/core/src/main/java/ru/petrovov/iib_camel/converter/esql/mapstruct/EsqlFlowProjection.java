@@ -39,10 +39,12 @@ public final class EsqlFlowProjection {
     private final List<Token> tokens;
     private final List<Event> events = new ArrayList<>();
     private final Set<String> headerReferences = new HashSet<>();
+    private final Set<String> environmentReferences = new HashSet<>();
     private EsqlRoutineIndex routines;
     private int module;
     private int index;
     private int writes;
+    private int environmentEffects;
     private int iterativeDeclarations;
     private boolean sentPayload;
     private boolean mayHaveClearedPayload;
@@ -251,6 +253,16 @@ public final class EsqlFlowProjection {
     }
 
     private List<String> block(List<String> guards, int depth) {
+        var incomingReferences = new HashSet<>(environmentReferences);
+        try {
+            return blockStatements(guards, depth);
+        } finally {
+            environmentReferences.clear();
+            environmentReferences.addAll(incomingReferences);
+        }
+    }
+
+    private List<String> blockStatements(List<String> guards, int depth) {
         if (depth > MAX_NESTING) {
             throw token(index).error("maximum IF nesting depth exceeded");
         }
@@ -374,14 +386,16 @@ public final class EsqlFlowProjection {
     private void loop(List<String> guards, int depth) {
         int start = index++;
         int previousWrites = writes;
+        int previousEffects = environmentEffects;
         int previousDeclarations = iterativeDeclarations;
         String predicate = condition("DO");
         event("MANUAL", start, text(start, index), guards);
         var bodyGuards = plus(guards, "WHILE (" + predicate + ")");
         var successor = block(bodyGuards, depth + 1);
         expect("END", "WHILE", ";");
-        if (writes != previousWrites || iterativeDeclarations != previousDeclarations || !bodyGuards.equals(successor)) {
-            reject(start, "Loop contains payload writes or an abrupt exit", guards);
+        if (writes != previousWrites || environmentEffects != previousEffects
+                || iterativeDeclarations != previousDeclarations || !bodyGuards.equals(successor)) {
+            reject(start, "Loop contains payload writes, Environment changes or an abrupt exit", guards);
         }
         erase(start, index);
     }
@@ -403,6 +417,7 @@ public final class EsqlFlowProjection {
     private List<String> branch(List<String> guards, int depth) {
         int start = index;
         int previousWrites = writes;
+        int previousEffects = environmentEffects;
         int previousDeclarations = iterativeDeclarations;
         var remaining = guards;
         var successors = new ArrayList<List<String>>();
@@ -423,7 +438,8 @@ public final class EsqlFlowProjection {
         int alternate = -1;
         if (at("ELSE")) {
             index++;
-            if (successors.isEmpty() && writes == 0 && previousDeclarations == iterativeDeclarations) {
+            if (successors.isEmpty() && writes == 0 && previousEffects == environmentEffects
+                    && previousDeclarations == iterativeDeclarations) {
                 alternate = index;
             }
             var successor = block(remaining, depth + 1);
@@ -435,7 +451,8 @@ public final class EsqlFlowProjection {
         }
         int end = index;
         expect("END", "IF", ";");
-        if (previousWrites == writes && previousDeclarations == iterativeDeclarations) {
+        if (previousWrites == writes && previousEffects == environmentEffects
+                && previousDeclarations == iterativeDeclarations) {
             erase(start, index);
         } else if (alternate >= 0 && remaining != null) {
             erase(start, alternate);
@@ -497,10 +514,12 @@ public final class EsqlFlowProjection {
             }
             passthrough = true;
             remove("PASSTHROUGH", start, guards);
+        } else if ((matches(start, "SET") && environmentPath(start + 1))
+                || (matches(start, "CREATE", "FIELD") && environmentPath(start + 2))) {
+            retainEnvironment(start, guards);
         } else if (headerOperation(start)) {
             remove("HEADER", start, guards);
-        } else if (matches(start, "SET", "Environment", ".")
-                || matches(start, "SET", "OutputLocalEnvironment", ".")) {
+        } else if (matches(start, "SET", "OutputLocalEnvironment", ".")) {
             remove("MANUAL", start, guards);
         } else if (matches(start, "SET") || iterative && matches(start, "CREATE", "LASTCHILD")) {
             retainPayload(start, guards);
@@ -543,18 +562,38 @@ public final class EsqlFlowProjection {
             return;
         }
         if (matches(start + 2, "REFERENCE", "TO")) {
+            if (environmentPath(start + 4)) {
+                environmentReferences.add(referenceName(start + 1));
+                retainEnvironment(start, guards);
+                return;
+            }
+            environmentReferences.remove(referenceName(start + 1));
             if (headerPath(start + 4)) {
                 if (guards.isEmpty()) {
                     headerReferences.add(token(start + 1).text());
                 }
                 remove("HEADER", start, guards);
             } else if (matches(start + 4, "InputRoot", ".", "SOAP")
-                    || matches(start + 4, "Environment") || matches(start + 4, "LocalEnvironment")) {
+                    || matches(start + 4, "LocalEnvironment")) {
                 remove("MANUAL", start, guards);
             }
             return;
         }
         remove("MANUAL", start, guards);
+    }
+
+    private void retainEnvironment(int start, List<String> guards) {
+        environmentEffects++;
+        event("WORKSPACE", start, text(start, index), guards);
+    }
+
+    private boolean environmentPath(int start) {
+        return matches(start, "Environment") || environmentReferences.contains(referenceName(start));
+    }
+
+    private String referenceName(int start) {
+        String name = token(start).text();
+        return name.startsWith("\"") ? name.substring(1, name.length() - 1).replace("\"\"", "\"") : name;
     }
 
     private boolean headerOperation(int start) {

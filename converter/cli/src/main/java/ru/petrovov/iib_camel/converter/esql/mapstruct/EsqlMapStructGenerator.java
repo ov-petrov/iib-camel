@@ -61,6 +61,9 @@ public final class EsqlMapStructGenerator {
         for (Statement statement : statements) {
             var position = statement.position();
             switch (statement) {
+                case EsqlMapping.EnvironmentBind bind -> throw error(position, "Environment requires XSD split-flow mode");
+                case EsqlMapping.EnvironmentCreate create -> throw error(position, "Environment requires XSD split-flow mode");
+                case EsqlMapping.EnvironmentAssign set -> throw error(position, "Environment requires XSD split-flow mode");
                 case Assign assign -> source.append(indent)
                         .append(output(assign.target(), position)).append(" = ")
                         .append(expression(assign.value(), position)).append(";\n");

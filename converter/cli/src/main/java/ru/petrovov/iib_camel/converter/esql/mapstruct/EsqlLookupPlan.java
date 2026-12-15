@@ -6,6 +6,9 @@ import java.util.List;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
@@ -51,6 +54,11 @@ public record EsqlLookupPlan(String repositoryType, List<Hook> hooks) {
         for (var statement : statements) {
             switch (statement) {
                 case Assign assign -> collect(assign.value(), hooks);
+                case EnvironmentAssign assign -> collect(assign.value(), hooks);
+                case EnvironmentBind bind -> {
+                }
+                case EnvironmentCreate create -> {
+                }
                 case Branch branch -> {
                     collect(branch.left(), hooks);
                     collect(branch.right(), hooks);

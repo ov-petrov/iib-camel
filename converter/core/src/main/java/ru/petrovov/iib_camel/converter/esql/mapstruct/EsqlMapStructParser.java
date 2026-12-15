@@ -11,9 +11,14 @@ import java.util.regex.Pattern;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.LookupKey;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.NullValue;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
@@ -66,6 +71,8 @@ public final class EsqlMapStructParser {
         private final boolean payloadMode;
         private final Map<String, String> namespaces = new HashMap<>();
         private final Map<String, Path> aliases = new HashMap<>();
+        private Map<String, String> environmentAliases = new HashMap<>();
+        private int nextSlot;
         private Token current;
 
         Parser(String source, boolean payloadMode) {
@@ -76,14 +83,14 @@ public final class EsqlMapStructParser {
 
         Program parse() {
             while (current.is("DECLARE")) {
-                declaration(false);
+                declaration(null);
             }
             expect("CREATE");
             expect("COMPUTE");
             expect("MODULE");
             String moduleName = variableName().text();
             while (current.is("DECLARE")) {
-                declaration(false);
+                declaration(null);
             }
             expect("CREATE");
             expect("FUNCTION");
@@ -93,9 +100,6 @@ public final class EsqlMapStructParser {
             expect("RETURNS");
             expect("BOOLEAN");
             expect("BEGIN");
-            while (current.is("DECLARE")) {
-                declaration(true);
-            }
             List<Statement> statements = statements(0, true);
             if (!payloadMode || current.is("RETURN")) {
                 expect("RETURN");
@@ -113,29 +117,39 @@ public final class EsqlMapStructParser {
             return new Program(moduleName, statements);
         }
 
-        private void declaration(boolean allowReference) {
-            expect("DECLARE");
+        private Token declarationName() {
             Token name = variableName();
             if (namespaces.containsKey(name.text()) || aliases.containsKey(name.text())
+                    || environmentAliases.containsKey(name.text())
                     || name.is("InputRoot") || name.is("OutputRoot")
                     || (payloadMode && (name.is("Environment") || name.is("COALESCE") || name.is("THE")))) {
                 throw error(name.position(), "duplicate or reserved declaration name '" + name.text() + "'");
             }
+            return name;
+        }
+
+        private void declaration(List<Statement> statements) {
+            Position position = expect("DECLARE").position();
+            Token name = declarationName();
             if (accept("NAMESPACE")) {
                 String uri = expect(Kind.STRING, "a namespace URI string").text();
                 expect(Kind.SEMICOLON, "';'");
                 namespaces.put(name.text(), uri);
-            } else if (allowReference && accept("REFERENCE")) {
+            } else if (statements != null && accept("REFERENCE")) {
                 expect("TO");
-                Position position = current.position();
+                if (environmentHead()) {
+                    bind(name, position, statements);
+                    return;
+                }
+                Position reference = current.position();
                 Path path = path();
                 if (path.root() != Root.INPUT && !payloadMode) {
-                    throw error(position, "only input XMLNSC paths may be aliased");
+                    throw error(reference, "only input XMLNSC paths may be aliased");
                 }
                 expect(Kind.SEMICOLON, "';'");
                 aliases.put(name.text(), path);
             } else {
-                throw error(current.position(), allowReference
+                throw error(current.position(), statements != null
                         ? "only NAMESPACE and REFERENCE declarations are supported here"
                         : "only NAMESPACE declarations are supported outside Main");
             }
@@ -148,8 +162,12 @@ public final class EsqlMapStructParser {
                     result.add(assignment());
                 } else if (current.is("IF")) {
                     result.add(branch(depth));
-                } else if (topLevel && payloadMode && current.is("DECLARE")) {
-                    declaration(true);
+                } else if (payloadMode && current.is("CREATE")) {
+                    result.add(createField());
+                } else if (topLevel && (payloadMode || result.isEmpty()) && current.is("DECLARE")) {
+                    declaration(result);
+                } else if (!topLevel && payloadMode && current.is("DECLARE")) {
+                    localEnvironmentDeclaration(result);
                 } else {
                     throw error(current.position(), "expected SET or IF, found " + describe(current));
                 }
@@ -157,8 +175,47 @@ public final class EsqlMapStructParser {
             return List.copyOf(result);
         }
 
-        private Assign assignment() {
+        private void localEnvironmentDeclaration(List<Statement> statements) {
+            Position position = expect("DECLARE").position();
+            Token name = declarationName();
+            expect("REFERENCE");
+            expect("TO");
+            bind(name, position, statements);
+        }
+
+        private void bind(Token name, Position position, List<Statement> statements) {
+            EnvironmentPath target = environmentPath(true);
+            expect(Kind.SEMICOLON, "';'");
+            String slot = "e" + nextSlot++;
+            environmentAliases.put(name.text(), slot);
+            statements.add(new EnvironmentBind(position, slot, target));
+        }
+
+        private EnvironmentCreate createField() {
+            Position position = expect("CREATE").position();
+            expect("FIELD");
+            EnvironmentPath target = environmentPath(false);
+            String alias = null;
+            if (accept("AS")) {
+                Token reference = variableName();
+                alias = environmentAliases.get(reference.text());
+                if (alias == null) {
+                    throw error(reference.position(), "AS requires a declared Environment reference: " + reference.text());
+                }
+            }
+            expect(Kind.SEMICOLON, "';'");
+            return new EnvironmentCreate(position, target, alias);
+        }
+
+        private Statement assignment() {
             Position position = expect("SET").position();
+            if (environmentHead()) {
+                EnvironmentPath path = environmentPath(false);
+                expect(Kind.EQUAL, "'='");
+                Value value = accept("NULL") ? new NullValue() : value();
+                expect(Kind.SEMICOLON, "';'");
+                return new EnvironmentAssign(position, path, value);
+            }
             Position targetPosition = current.position();
             Path target = path();
             if (target.root() != Root.OUTPUT) {
@@ -179,12 +236,20 @@ public final class EsqlMapStructParser {
             expect(Kind.EQUAL, "'='");
             Value right = value();
             expect("THEN");
-            List<Statement> whenTrue = statements(depth + 1, false);
-            List<Statement> whenFalse = accept("ELSE") ? statements(depth + 1, false) : List.of();
+            List<Statement> whenTrue = branchBody(depth + 1);
+            List<Statement> whenFalse = accept("ELSE") ? branchBody(depth + 1) : List.of();
             expect("END");
             expect("IF");
             expect(Kind.SEMICOLON, "';'");
             return new Branch(position, left, right, whenTrue, whenFalse);
+        }
+
+        private List<Statement> branchBody(int depth) {
+            var outer = environmentAliases;
+            environmentAliases = new HashMap<>(outer);
+            var body = statements(depth, false);
+            environmentAliases = outer;
+            return body;
         }
 
         private Value value() {
@@ -247,16 +312,35 @@ public final class EsqlMapStructParser {
             return new Lookup(position, table, column, keys);
         }
 
-        private Value scalarRead() {
-            if (payloadMode && current.is("Environment")) {
+        private boolean environmentHead() {
+            return payloadMode && current.kind() == Kind.WORD
+                    && (current.is("Environment") || environmentAliases.containsKey(current.text()));
+        }
+
+        private EnvironmentPath environmentPath(boolean allowRoot) {
+            if (!environmentHead()) {
+                throw error(current.position(), "expected Environment or a declared Environment reference");
+            }
+            Token head = consume();
+            String slot = environmentAliases.get(head.text());
+            var segments = new ArrayList<String>();
+            while (current.kind() == Kind.DOT) {
                 consume();
-                var key = new ArrayList<String>();
-                do {
-                    expect(Kind.DOT, "'.' and an Environment field");
-                    Token name = expect(Kind.WORD, "a fixed Environment field name");
-                    key.add(name.text());
-                } while (current.kind() == Kind.DOT);
-                return new EnvironmentRead(String.join(".", key));
+                Token name = fieldName();
+                if (name.text().contains(".") || !XML_LOCAL_NAME.matcher(name.text()).matches()) {
+                    throw error(name.position(), "unsupported Environment field name '" + name.text() + "'");
+                }
+                segments.add(name.text());
+            }
+            if (!allowRoot && slot == null && segments.isEmpty()) {
+                throw error(head.position(), "expected an Environment field, not the root");
+            }
+            return new EnvironmentPath(slot, segments);
+        }
+
+        private Value scalarRead() {
+            if (environmentHead()) {
+                return new EnvironmentRead(environmentPath(false));
             }
             Position position = current.position();
             Path path = path();

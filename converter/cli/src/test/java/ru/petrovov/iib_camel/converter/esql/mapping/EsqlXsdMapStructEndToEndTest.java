@@ -559,6 +559,119 @@ class EsqlXsdMapStructEndToEndTest {
     }
 
     @Test
+    void keepsEnvironmentWritesAcrossIterationsAndReadsThemAfterTheLoop() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE StageReadings
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        DECLARE work REFERENCE TO Environment;
+                        CREATE FIELD Environment.Stage AS work;
+                        SET work.Label = 'empty';
+                        FOR item AS InputRoot.XMLNSC.Series.Reading[] DO
+                            IF Environment.Stage.Label = 'empty' THEN
+                                SET work.Initial = item;
+                            END IF;
+                            SET Environment.Stage.Label = item;
+                        END FOR;
+                        SET OutputRoot.XMLNSC.Summary.Latest = work.Label;
+                        SET OutputRoot.XMLNSC.Summary.First = Environment.Stage.Initial;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, readingSchema(), summarySchema());
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Series><Reading>7</Reading><Reading>3</Reading><Reading>9</Reading></Series>",
+                        "<Summary><Latest>9</Latest><First>7</First></Summary>"),
+                example("<Series/>", "<Summary><Latest>empty</Latest></Summary>"),
+                example("<Series><Reading>5</Reading></Series>",
+                        "<Summary><Latest>5</Latest><First>5</First></Summary>")));
+    }
+
+    @Test
+    void readsAndOverwritesTheSameEnvironmentLeafByPathAndByReference() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE StageLabels
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        DECLARE work REFERENCE TO Environment.Stage;
+                        CREATE FIELD Environment.Stage AS work;
+                        SET work.Label = InputRoot.XMLNSC.Swatch.Title;
+                        CREATE FIELD Environment.Stage;
+                        CREATE FIELD work.Label;
+                        SET OutputRoot.XMLNSC.Summary.First = Environment.Stage.Label;
+                        SET Environment.Stage.Label = InputRoot.XMLNSC.Swatch.Details.Identifier;
+                        SET OutputRoot.XMLNSC.Summary.Latest = COALESCE(work.Label, 'missing');
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, fixtureText("plain/source.xsd"), summarySchema());
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Swatch><Title>amber</Title><Details><Identifier>B2</Identifier></Details></Swatch>",
+                        "<Summary><Latest>B2</Latest><First>amber</First></Summary>"),
+                example("<Swatch><Title/><Details><Identifier>D4</Identifier></Details></Swatch>",
+                        "<Summary><Latest>D4</Latest><First/></Summary>")));
+    }
+
+    @Test
+    void isolatesConditionalEnvironmentWritesBetweenMessagesAndPreservesAnImmutableSeed() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE StageChoices
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        CREATE FIELD Environment.Stage;
+                        IF InputRoot.XMLNSC.Swatch.Details.Identifier = 'B2' THEN
+                            SET Environment.Stage.Choice = InputRoot.XMLNSC.Swatch.Title;
+                        END IF;
+                        SET OutputRoot.XMLNSC.Summary.Latest = COALESCE(Environment.Stage.Choice, 'unset');
+                        SET OutputRoot.XMLNSC.Summary.First = Environment.Stage.Choice;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, fixtureText("plain/source.xsd"), summarySchema());
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var first = parseXml("<Swatch><Title>lime</Title><Details><Identifier>B2</Identifier></Details></Swatch>");
+        var next = parseXml("<Swatch><Title>plum</Title><Details><Identifier>C3</Identifier></Details></Swatch>");
+        var seed = Map.of("Stage.Choice", "seed");
+        assertGeneratedMapping(generation, false, List.of(
+                new Example(first, parseXml("<Summary><Latest>lime</Latest><First>lime</First></Summary>"), seed),
+                new Example(next, parseXml("<Summary><Latest>unset</Latest></Summary>"), Map.of()),
+                new Example(next, parseXml("<Summary><Latest>seed</Latest><First>seed</First></Summary>"), seed)));
+    }
+
+    @Test
+    void distinguishesEmptyEnvironmentValuesFromExplicitNullAfterAWrite() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE ClearLabel
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        CREATE FIELD Environment.Stage;
+                        DECLARE work REFERENCE TO Environment.Stage;
+                        SET Environment.Stage.Label = '';
+                        SET OutputRoot.XMLNSC.Summary.First = work.Label;
+                        SET work.Label = NULL;
+                        SET OutputRoot.XMLNSC.Summary.Latest = COALESCE(Environment.Stage.Label, 'cleared');
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, fixtureText("plain/source.xsd"), summarySchema());
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(
+                new Example(fixture("plain/standard/input.xml"),
+                        parseXml("<Summary><Latest>cleared</Latest><First/></Summary>"),
+                        Map.of("Stage.Label", "prior"))));
+    }
+
+    @Test
     void givesCallerControlOverEnvironmentAndReadsThePreviouslyAssignedOutputThroughItsAlias() throws Exception {
         var generation = stage("plain");
         Files.writeString(generation.esql(), """

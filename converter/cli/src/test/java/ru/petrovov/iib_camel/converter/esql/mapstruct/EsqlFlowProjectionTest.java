@@ -451,6 +451,41 @@ class EsqlFlowProjectionTest {
         assertTrue(events(result, "UNSAFE").getFirst().statement().contains("unterminated routine Broken"));
     }
 
+    @Test
+    void keepsWorkspaceOperationsInOrderWithoutMistakingThemForPayloadWrites() {
+        var result = project("""
+                DECLARE scratch REFERENCE TO Environment;
+                CREATE FIELD Environment.Cache AS scratch;
+                IF InputRoot.XMLNSC.Card.Id = 'yes' THEN
+                  SET scratch.Value = 'selected';
+                ELSE
+                  SET Environment.Cache.Value = 'fallback';
+                END IF;
+                SET OutputRoot.XMLNSC.Card.Id = scratch.Value;
+                RETURN TRUE;
+                """);
+
+        assertNotNull(result.payload());
+        assertTrue(result.payload().contains("IF InputRoot"));
+        assertTrue(result.payload().contains("SET scratch.Value"));
+        assertEquals(4, events(result, "WORKSPACE").size());
+        assertEquals(1, events(result, "PAYLOAD").size());
+    }
+
+    @Test
+    void doesNotDropEnvironmentAssignmentsFromUntranslatedWhile() {
+        var result = project("""
+                WHILE IsReady() DO
+                  SET Environment.Cache.Value = 'changed';
+                END WHILE;
+                SET OutputRoot.XMLNSC.Card.Id = Environment.Cache.Value;
+                RETURN TRUE;
+                """);
+
+        assertNull(result.payload());
+        assertTrue(events(result, "UNSAFE").getFirst().statement().contains("Loop contains"));
+    }
+
     private static Result project(String body) {
         return EsqlFlowProjection.project("CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN\n"
                 + body + "\nEND; END MODULE;");

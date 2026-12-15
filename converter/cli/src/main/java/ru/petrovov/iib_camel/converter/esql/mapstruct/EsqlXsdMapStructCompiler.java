@@ -19,8 +19,13 @@ import javax.xml.namespace.QName;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.NullValue;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
@@ -82,9 +87,11 @@ public final class EsqlXsdMapStructCompiler {
                     diagnostics, iterative);
 
             String generated;
-            Set<String> environmentKeys = Set.of();
+            Set<String> environmentKeys;
             if (iterative) {
-                generated = EsqlLoopGenerator.generate(loopProgram, packageName, mapperName, source, result);
+                environmentKeys = new LinkedHashSet<>();
+                generated = EsqlLoopGenerator.generate(loopProgram, packageName, mapperName, source, result,
+                        environmentKeys);
             } else {
                 var resolver = new BindingsResolver(source, result, payloadMode);
                 var assigned = new HashSet<List<QName>>();
@@ -173,12 +180,133 @@ public final class EsqlXsdMapStructCompiler {
         }
     }
 
+    static final class EnvironmentFacts {
+        private static final int MAX_ALTERNATIVES = 256;
+
+        private final Map<String, Set<String>> aliases = new HashMap<>();
+        private final Set<String> written = new HashSet<>();
+        private final Set<String> present = new HashSet<>();
+        private final Set<String> existing = new HashSet<>();
+
+        EnvironmentFacts copy() {
+            var copy = new EnvironmentFacts();
+            copy.aliases.putAll(aliases);
+            copy.written.addAll(written);
+            copy.present.addAll(present);
+            copy.existing.addAll(existing);
+            return copy;
+        }
+
+        void merge(EnvironmentFacts other, Position position) {
+            written.retainAll(other.written);
+            present.retainAll(other.present);
+            existing.retainAll(other.existing);
+            aliases.keySet().retainAll(other.aliases.keySet());
+            aliases.replaceAll((slot, paths) -> {
+                var alternatives = new LinkedHashSet<>(paths);
+                alternatives.addAll(other.aliases.get(slot));
+                if (alternatives.size() > MAX_ALTERNATIVES) {
+                    throw BindingsResolver.error(position, "Too many possible Environment reference targets");
+                }
+                return alternatives;
+            });
+        }
+
+        Set<String> keys(EnvironmentPath path, Position position) {
+            String suffix = String.join(".", path.segments());
+            if (path.alias() == null) {
+                return Set.of(suffix);
+            }
+            var bases = aliases.get(path.alias());
+            if (bases == null) {
+                throw BindingsResolver.error(position, "Environment reference is not bound on all paths");
+            }
+            var keys = new LinkedHashSet<String>();
+            for (var base : bases) {
+                keys.add(base.isEmpty() ? suffix : suffix.isEmpty() ? base : base + "." + suffix);
+            }
+            return keys;
+        }
+
+        void bind(String alias, EnvironmentPath path, Position position, Set<String> environmentKeys) {
+            var targets = keys(path, position);
+            targets.stream().filter(key -> !key.isEmpty() && !existing.contains(key) && !written(key))
+                    .forEach(environmentKeys::add);
+            aliases.put(alias, targets);
+            noteExisting(targets);
+        }
+
+        void create(String alias, EnvironmentPath path, Position position) {
+            var targets = keys(path, position);
+            if (alias != null) {
+                aliases.put(alias, targets);
+            }
+            noteExisting(targets);
+        }
+
+        private void noteExisting(Set<String> targets) {
+            if (targets.size() == 1) {
+                String key = targets.iterator().next();
+                if (!key.isEmpty()) {
+                    existing.add(key);
+                    for (int i = key.indexOf('.'); i >= 0; i = key.indexOf('.', i + 1)) {
+                        existing.add(key.substring(0, i));
+                    }
+                }
+            }
+        }
+
+        boolean written(String key) {
+            return written.contains(key);
+        }
+
+        void write(EnvironmentPath path, Position position, boolean nonNull) {
+            var targets = keys(path, position);
+            if (targets.contains("")) {
+                throw BindingsResolver.error(position, "Cannot assign the Environment root");
+            }
+            if (targets.size() == 1) {
+                written.addAll(targets);
+                if (nonNull) {
+                    present.addAll(targets);
+                    noteExisting(targets);
+                }
+            }
+            if (!nonNull) {
+                for (String target : targets) {
+                    present.removeIf(key -> key.equals(target) || key.startsWith(target + "."));
+                    existing.removeIf(key -> key.equals(target) || key.startsWith(target + "."));
+                }
+            }
+        }
+
+        void delete(EnvironmentPath path, Position position) {
+            var targets = keys(path, position);
+            write(path, position, false);
+            if (targets.size() == 1) {
+                String target = targets.iterator().next();
+                aliases.values().removeIf(paths -> paths.stream()
+                        .allMatch(key -> key.equals(target) || key.startsWith(target + ".")));
+            }
+        }
+
+        void refine(Value value, Position position) {
+            if (value instanceof EnvironmentRead read) {
+                var targets = keys(read.path(), position);
+                if (targets.size() == 1) {
+                    present.addAll(targets);
+                }
+            }
+        }
+    }
+
     private static final class BindingsResolver {
 
         private final Model source;
         private final Model target;
         private final boolean payloadMode;
         private final Set<String> environmentKeys = new LinkedHashSet<>();
+        private EnvironmentFacts environment = new EnvironmentFacts();
         private final Map<Assign, XsdSubtreeCopy> copies = new HashMap<>();
         private final Map<EsqlMapping.Path, EsqlXsdMapStructGenerator.Field> inputs = new HashMap<>();
         private final Map<EsqlMapping.Path, EsqlXsdMapStructGenerator.Field> outputs = new HashMap<>();
@@ -200,6 +328,17 @@ public final class EsqlXsdMapStructCompiler {
                     } else {
                         checkScalar(assign, assigned, knownInputValues);
                     }
+                } else if (statement instanceof EnvironmentBind bind) {
+                    environment.bind(bind.alias(), bind.path(), bind.position(), environmentKeys);
+                } else if (statement instanceof EnvironmentCreate create) {
+                    environment.create(create.alias(), create.path(), create.position());
+                } else if (statement instanceof EnvironmentAssign assign) {
+                    if (assign.value() instanceof NullValue) {
+                        environment.delete(assign.path(), assign.position());
+                    } else {
+                        boolean present = read(assign.value(), assign.position(), knownInputValues, assigned);
+                        environment.write(assign.path(), assign.position(), present);
+                    }
                 } else if (statement instanceof Branch branch) {
                     read(branch.left(), branch.position(), knownInputValues, assigned);
                     read(branch.right(), branch.position(), knownInputValues, assigned);
@@ -208,8 +347,14 @@ public final class EsqlXsdMapStructCompiler {
                     var thenValues = new HashSet<>(knownInputValues);
                     addRead(branch.left(), thenValues);
                     addRead(branch.right(), thenValues);
+                    var otherwise = environment.copy();
+                    environment.refine(branch.left(), branch.position());
+                    environment.refine(branch.right(), branch.position());
                     check(branch.whenTrue(), whenTrue, thenValues);
+                    var onMatch = environment;
+                    environment = otherwise;
                     check(branch.whenFalse(), whenFalse, knownInputValues);
+                    environment.merge(onMatch, branch.position());
                     whenTrue.retainAll(whenFalse);
                     assigned.clear();
                     assigned.addAll(whenTrue);
@@ -285,9 +430,16 @@ public final class EsqlXsdMapStructCompiler {
             if (value instanceof Text) {
                 return true;
             }
-            if (value instanceof EnvironmentRead read) {
-                environmentKeys.add(read.key());
+            if (value instanceof NullValue) {
                 return false;
+            }
+            if (value instanceof EnvironmentRead read) {
+                var keys = environment.keys(read.path(), position);
+                if (keys.contains("")) {
+                    throw error(position, "Cannot read the Environment root as a scalar");
+                }
+                keys.stream().filter(key -> !environment.written(key)).forEach(environmentKeys::add);
+                return environment.present.containsAll(keys);
             }
             if (value instanceof Lookup lookup) {
                 for (var key : lookup.keys()) {
