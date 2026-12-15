@@ -1095,7 +1095,7 @@ class EsqlXsdMapStructEndToEndTest {
             "IF InputRoot.XMLNSC.In.Label = 'branch' THEN SET OutputRoot.XMLNSC.Out.Kind = 'hidden'; RETURN TRUE; END IF;",
             "PROPAGATE TO TERMINAL 'side' DELETE NONE;"
     })
-    void draftDoesNotFlattenAnExitOrASecondDocument(String boundary) throws Exception {
+    void draftKeepsFollowingFieldsButDoesNotFlattenTheBranch(String boundary) throws Exception {
         var generation = stageSources("""
                 CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
                   SET OutputRoot.XMLNSC.Out.Copied = InputRoot.XMLNSC.In.Label;
@@ -1107,10 +1107,38 @@ class EsqlXsdMapStructEndToEndTest {
         var result = generate(generation, "--draft-mapper");
         assertEquals(0, result.exitCode(), result.diagnostics());
         var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
-        assertFalse(java.contains("\"later\""), java);
         assertFalse(java.contains("\"hidden\""), java);
-        assertTrue(java.contains("// TODO ESQL 4:3-5 [After control boundary]"), java);
+        assertTrue(java.contains("// TODO ESQL 3:3"), java);
+        verifyDraft(generation, "keep", "keep", "later");
+        if (boundary.startsWith("IF")) {
+            Files.writeString(generation.output().resolve("esql/generated/StopMapper.java"), """
+                    package esql.generated;
+
+                    public final class StopMapper extends EsqlMapperDraftImpl {
+                        @Override
+                        protected boolean continueAfter1(esql.generated.source.In input, esql.generated.target.Out current) {
+                            return !"branch".equals(input.getLabel());
+                        }
+                    }
+                    """);
+            verifyDraft(generation, "branch", "branch", null, "StopMapper", "mapDraft");
+        }
+    }
+
+    @Test
+    void draftDoesNotCombineFieldsAcrossAnExplicitDocumentReset() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  SET OutputRoot.XMLNSC.Out.Copied = InputRoot.XMLNSC.In.Label;
+                  SET OutputRoot.XMLNSC = NULL;
+                  SET OutputRoot.XMLNSC.Out.Kind = 'later';
+                  RETURN TRUE;
+                END; END MODULE;
+                """, simpleDraftSchema("In", "Label"), simpleDraftSchema("Out", "Copied", "Kind"));
+        var result = generate(generation, "--draft-mapper");
+        assertEquals(0, result.exitCode(), result.diagnostics());
         verifyDraft(generation, "keep", "keep", null);
+        verifyDraft(generation, "keep", null, "later", "EsqlMapperDraftImpl", "mapDraftPhase2");
     }
 
     @Test
@@ -1132,6 +1160,146 @@ class EsqlXsdMapStructEndToEndTest {
         verifyDraft(generation, "keep", "keep", null);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void draftCopiesNestedXmlBetweenManualOperationsEvenAfterPassThrough(boolean withRouting) throws Exception {
+        String routing = withRouting ? """
+                  DECLARE flags REFERENCE TO Environment;
+                  CREATE FIELD Environment.Flags AS flags;
+                  CALL Prepare(flags);
+                  SET OutputRoot.XMLNSC = InputRoot.XMLNSC;
+                  PROPAGATE TO TERMINAL 'side';
+                  DELETE FIELD OutputRoot.MQRFH2;
+                  IF src."Art-Piece"."Display-Info"."Display-Name" = 'skip' THEN
+                    RETURN FALSE;
+                  END IF;
+                """ : "";
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Gallery
+                CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE original REFERENCE TO InputRoot.XMLNSC.Poster;
+                  DECLARE src REFERENCE TO original.Info;
+                %s  CREATE FIELD OutputRoot.XMLNSC.Card;
+                  DECLARE dst REFERENCE TO OutputRoot.XMLNSC.Card;
+                  SET dst.Info.ArtPiece.DisplayInfo.DisplayName =
+                      src."Art-Piece"."Display-Info"."Display-Name";
+                  SET dst.Info.ArtPiece.DisplayInfo.Note = COALESCE(src."Art-Piece"."Display-Info".Note, 'draft', 'other');
+                  SET dst.Info.ArtPiece.DisplayInfo.FrameCode =
+                      src."Art-Piece"."Display-Info"."Frame-Code";
+                  RETURN TRUE;
+                END;
+                CREATE PROCEDURE Prepare(IN slot REFERENCE) BEGIN
+                  SET slot.Checked = TRUE;
+                END;
+                END MODULE;
+                """.formatted(routing),
+                gallerySchema("Poster", "Art-Piece", "Display-Info", "Display-Name", "Frame-Code"),
+                gallerySchema("Card", "ArtPiece", "DisplayInfo", "DisplayName", "FrameCode"));
+
+        var result = generate(generation, "--draft-mapper");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertDraftXml(generation, new QName("Poster"), new QName("Card"),
+                example("""
+                        <Poster><Info><Art-Piece><Display-Info>
+                          <Display-Name> Лето &amp; свет </Display-Name><Frame-Code>A42</Frame-Code>
+                        </Display-Info></Art-Piece></Info></Poster>
+                        """, """
+                        <Card><Info><ArtPiece><DisplayInfo>
+                          <DisplayName> Лето &amp; свет </DisplayName><FrameCode>A42</FrameCode>
+                        </DisplayInfo></ArtPiece></Info></Card>
+                        """),
+                example("<Poster><Info><Art-Piece><Display-Info><Frame-Code/></Display-Info></Art-Piece></Info></Poster>",
+                        "<Card><Info><ArtPiece><DisplayInfo><FrameCode/></DisplayInfo></ArtPiece></Info></Card>"),
+                example("<Poster><Info/></Poster>", "<Card/>"));
+        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        int captionLine = withRouting ? 18 : 9;
+        assertTrue(java.contains("// TODO ESQL " + captionLine + ":3 [SET]"), java);
+        var report = Files.readString(generation.output().resolve("draft-report.md"));
+        assertTrue(report.contains("Перенесено присваиваний XML: **2**"), report);
+    }
+
+    @Test
+    void draftBindsUniqueLocalPathsInQualifiedSchemasWithoutIgnoringExplicitWrongNamespaces() throws Exception {
+        String schema = """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="%1$s"
+                           xmlns:g="%1$s" elementFormDefault="qualified">
+                  <xs:simpleType name="Caption">
+                    <xs:restriction base="xs:string"><xs:maxLength value="20"/></xs:restriction>
+                  </xs:simpleType>
+                  <xs:element name="%2$s"><xs:complexType><xs:sequence>
+                    <xs:element name="Details"><xs:complexType><xs:sequence>
+                      <xs:element name="Title" type="g:Caption"/>
+                      <xs:element name="Weight" type="xs:decimal" minOccurs="0"/>
+                      <xs:element name="Ignored" type="xs:string" minOccurs="0"/>
+                    </xs:sequence></xs:complexType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """;
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE wrong NAMESPACE 'urn:other';
+                  DECLARE origin REFERENCE TO InputRoot.XMLNSC.Poster.Details;
+                  DECLARE dest REFERENCE TO OutputRoot.XMLNSC.Card;
+                  SET dest.Details.Title = origin.Title;
+                  SET dest.Details.Ignored = origin.wrong:Title;
+                  SET dest.Details.Weight = origin.Weight;
+                  RETURN TRUE;
+                END; END MODULE;
+                """, schema.formatted("urn:poster", "Poster"), schema.formatted("urn:card", "Card"));
+        var result = generate(generation, "--draft-mapper");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertDraftXml(generation, new QName("urn:poster", "Poster"), new QName("urn:card", "Card"),
+                example("""
+                        <Poster xmlns="urn:poster"><Details><Title>Dusk</Title><Weight>1.25</Weight></Details></Poster>
+                        """, """
+                        <Card xmlns="urn:card"><Details><Title>Dusk</Title><Weight>1.25</Weight></Details></Card>
+                        """));
+        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        assertTrue(java.contains("// TODO ESQL 6:3 [SET]"), java);
+    }
+
+    private void assertDraftXml(Generation generation, QName source, QName targetName, Example... examples)
+            throws Exception {
+        try (var loader = compile(generation.output())) {
+            var inputType = loader.loadClass("esql.generated.source." + source.getLocalPart());
+            var outputType = loader.loadClass("esql.generated.target." + targetName.getLocalPart());
+            var type = loader.loadClass("esql.generated.EsqlMapperDraftImpl");
+            var mapper = type.getConstructor().newInstance();
+            var map = type.getMethod("mapDraft", inputType);
+            var jaxb = JAXBContext.newInstance(inputType, outputType);
+            var unmarshaller = jaxb.createUnmarshaller();
+            unmarshaller.setSchema(schema(generation.source()));
+            var marshaller = jaxb.createMarshaller();
+            marshaller.setSchema(schema(generation.target()));
+            for (var pair : examples) {
+                var value = unmarshaller.unmarshal(new DOMSource(pair.input()), inputType);
+                assertEquals(source, value.getName());
+                var mapped = map.invoke(mapper, value.getValue());
+                var target = new DOMResult();
+                marshaller.marshal(element(targetName, outputType, mapped), target);
+                assertXml(pair.expected(), (Document) target.getNode());
+            }
+        }
+    }
+
+    private static String gallerySchema(String root, String piece, String info, String name, String code) {
+        return """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="%s"><xs:complexType><xs:sequence>
+                    <xs:element name="Info" minOccurs="0"><xs:complexType><xs:sequence>
+                      <xs:element name="%s" minOccurs="0"><xs:complexType><xs:sequence>
+                        <xs:element name="%s" minOccurs="0"><xs:complexType><xs:sequence>
+                          <xs:element name="%s" type="xs:string" minOccurs="0"/>
+                          <xs:element name="Note" type="xs:string" minOccurs="0"/>
+                          <xs:element name="%s" type="xs:string" minOccurs="0"/>
+                        </xs:sequence></xs:complexType></xs:element>
+                      </xs:sequence></xs:complexType></xs:element>
+                    </xs:sequence></xs:complexType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """.formatted(root, piece, info, name, code);
+    }
+
     private static String simpleDraftSchema(String root, String... fields) {
         return """
                 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
@@ -1145,14 +1313,19 @@ class EsqlXsdMapStructEndToEndTest {
     }
 
     private void verifyDraft(Generation generation, String label, String copied, String kind) throws Exception {
+        verifyDraft(generation, label, copied, kind, "EsqlMapperDraftImpl", "mapDraft");
+    }
+
+    private void verifyDraft(Generation generation, String label, String copied, String kind, String implementation,
+                             String entryPoint) throws Exception {
         try (var loader = compile(generation.output())) {
             var inputType = loader.loadClass("esql.generated.source.In");
             var outputType = loader.loadClass("esql.generated.target.Out");
-            var type = loader.loadClass("esql.generated.EsqlMapperDraftImpl");
+            var type = loader.loadClass("esql.generated." + implementation);
             var mapper = type.getConstructor().newInstance();
             var input = inputType.getConstructor().newInstance();
             inputType.getMethod("setLabel", String.class).invoke(input, label);
-            Object result = type.getMethod("mapDraft", inputType).invoke(mapper, input);
+            Object result = type.getMethod(entryPoint, inputType).invoke(mapper, input);
             assertEquals(copied, outputType.getMethod("getCopied").invoke(result));
             assertEquals(kind, outputType.getMethod("getKind").invoke(result));
             assertFalse(java.util.Arrays.stream(type.getMethods()).anyMatch(method -> method.getName().equals("map")));

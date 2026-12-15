@@ -27,16 +27,23 @@ import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.Model;
 
 public final class EsqlDraftMapStruct {
 
-    public record Summary(int automaticRegions, int todos) {
+    public record Summary(int assignments, int todos) {
     }
 
     private static final Set<String> SOAP = Set.of("http://schemas.xmlsoap.org/soap/envelope/",
             "http://www.w3.org/2003/05/soap-envelope");
 
+    private static final String STRING = "java.lang.String";
+    private static final Map<String, String> BOXED = Map.of(
+            "boolean", "java.lang.Boolean", "int", "java.lang.Integer", "long", "java.lang.Long",
+            "byte", "java.lang.Byte", "short", "java.lang.Short", "float", "java.lang.Float", "double", "java.lang.Double");
+
     private final String packageName;
     private final String mapper;
     private final Model input;
     private final Model output;
+    private boolean inferredNamespaces;
+    private final Map<EsqlMapping.Path, Field> resolved = new LinkedHashMap<>();
     private final Map<Field, String> readers = new LinkedHashMap<>();
     private final Map<Field, String> writers = new LinkedHashMap<>();
 
@@ -75,7 +82,11 @@ public final class EsqlDraftMapStruct {
             EsqlXsdMapStructCompiler.copySources(outputSources, bundle);
             var mapperDirectory = Files.createDirectories(bundle.resolve(packageName.replace('.', '/')));
             Files.writeString(mapperDirectory.resolve(mapper + ".java"), java);
-            Files.writeString(bundle.resolve("draft-report.md"), report(regions));
+            int todos = Math.toIntExact(regions.stream().filter(Region::manual).count());
+            int assignments = regions.stream().flatMap(region -> region.statements().stream())
+                    .mapToInt(EsqlDraftMapStruct::countAssignments).sum();
+            var summary = new Summary(assignments, todos);
+            Files.writeString(bundle.resolve("draft-report.md"), report(regions, summary, generator.inferredNamespaces));
             Files.writeString(bundle.resolve("mapping.properties"), """
                     draft=true
                     entryPoint=mapDraft
@@ -84,8 +95,7 @@ public final class EsqlDraftMapStruct {
                     mapper=%s.%s
                     """.formatted(sourceDto.javaType(), targetDto.javaType(), packageName, mapper));
             Files.move(bundle, deliver);
-            int todos = Math.toIntExact(regions.stream().filter(Region::manual).count());
-            return new Summary(regions.size() - todos, todos);
+            return summary;
         } finally {
             EsqlXsdMapStructCompiler.deleteTree(staging);
         }
@@ -94,75 +104,200 @@ public final class EsqlDraftMapStruct {
     private List<Region> bind(List<Region> regions) {
         var checked = new ArrayList<Region>();
         for (var region : regions) {
-            checked.add(region.manual() || region.statements().stream().allMatch(this::bound)
-                    ? region : region.manual("Bind the original field paths to the XSD DTOs; a scalar path did not bind."));
+            try {
+                region.statements().forEach(this::check);
+                checked.add(region);
+            } catch (UnboundField e) {
+                checked.add(region.manual(e.getMessage()));
+            }
         }
         return checked;
     }
 
-    private boolean bound(Statement statement) {
-        return switch (statement) {
-            case Assign assign -> field(assign.target()) != null && bound(assign.value());
-            case Branch branch -> bound(branch.left()) && bound(branch.right())
-                    && branch.whenTrue().stream().allMatch(this::bound)
-                    && branch.whenFalse().stream().allMatch(this::bound);
-            default -> false;
-        };
+    private static final class UnboundField extends RuntimeException {
+        private UnboundField(String reason) {
+            super(reason);
+        }
     }
 
-    private boolean bound(Value value) {
-        return switch (value) {
-            case Read read -> field(read.path()) != null;
-            case Coalesce coalesce -> bound(coalesce.primary());
-            case Text ignored -> true;
-            default -> false;
-        };
+    private void check(Statement statement) {
+        switch (statement) {
+            case Assign assign -> {
+                var target = field(assign.target());
+                if (assign.value() instanceof Read read) {
+                    var from = field(read.path());
+                    if (!valueType(target).equals(valueType(from))) {
+                        throw new UnboundField("Convert incompatible source and target scalar types explicitly.");
+                    }
+                    if (primitive(target) && (!primitive(from) || !from.required())) {
+                        throw new UnboundField("Choose a missing-value policy for the primitive target field.");
+                    }
+                } else {
+                    if (!STRING.equals(valueType(target))) {
+                        throw new UnboundField("Convert the expression to the target scalar type explicitly.");
+                    }
+                    checkString(assign.value());
+                }
+            }
+            case Branch branch -> {
+                checkString(branch.left());
+                checkString(branch.right());
+                branch.whenTrue().forEach(this::check);
+                branch.whenFalse().forEach(this::check);
+            }
+            default -> throw new UnboundField("Review this operation before binding the XML fields.");
+        }
+    }
+
+    private void checkString(Value value) {
+        switch (value) {
+            case Text ignored -> { }
+            case Read read -> {
+                if (!STRING.equals(valueType(field(read.path())))) {
+                    throw new UnboundField("Only text fields are supported in draft comparisons and COALESCE.");
+                }
+            }
+            case Coalesce coalesce -> checkString(coalesce.primary());
+            default -> throw new UnboundField("Review this expression before binding the XML fields.");
+        }
+    }
+
+    private static boolean primitive(Field field) {
+        return BOXED.containsKey(field.steps().getLast().javaType());
+    }
+
+    private static String valueType(Field field) {
+        var type = field.steps().getLast().javaType();
+        return BOXED.getOrDefault(type, type);
     }
 
     private Field field(EsqlMapping.Path path) {
+        return resolved.computeIfAbsent(path, this::resolve);
+    }
+
+    private Field resolve(EsqlMapping.Path path) {
         var names = path.segments().stream().map(s -> new QName(s.namespace(), s.name())).toList();
-        if (path.root() == Root.OUTPUT) {
-            return output.fields().get(names);
-        }
-        if (names.size() >= 4 && names.get(2).equals(input.root())
+        boolean source = path.root() == Root.INPUT;
+        var model = source ? input : output;
+        var side = source ? "source" : "target";
+        if (source && names.size() >= 4 && matches(names.get(2), model.root())
                 && SOAP.contains(names.getFirst().getNamespaceURI())
                 && "Envelope".equals(names.getFirst().getLocalPart())
                 && names.get(1).equals(new QName(names.getFirst().getNamespaceURI(), "Body"))) {
             names = names.subList(2, names.size());
         }
-        return input.fields().get(names);
+        var exact = model.fields().get(names);
+        if (exact != null) {
+            return exact;
+        }
+        if (names.isEmpty() || !matches(names.getFirst(), model.root())) {
+            throw new UnboundField("Check the " + side + " XML root and namespace against --" + side + "-root.");
+        }
+        List<QName> candidate = null;
+        for (var key : model.nodes().keySet()) {
+            if (matchesPath(names, key)) {
+                if (candidate != null) {
+                    throw new UnboundField("Specify an explicit namespace for the ambiguous " + side + " XML path.");
+                }
+                candidate = key;
+            }
+        }
+        if (candidate == null) {
+            throw new UnboundField("Check the " + side + " XML path, spelling, namespaces and XSD accessors.");
+        }
+        var inferred = model.fields().get(candidate);
+        if (inferred == null) {
+            throw new UnboundField("Map the " + side + " collection, complex node or unsupported scalar manually.");
+        }
+        inferredNamespaces = true;
+        return inferred;
+    }
+
+    private static boolean matchesPath(List<QName> names, List<QName> key) {
+        if (names.size() != key.size()) {
+            return false;
+        }
+        for (int i = 0; i < names.size(); i++) {
+            if (!matches(names.get(i), key.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean matches(QName requested, QName actual) {
+        return requested.getLocalPart().equals(actual.getLocalPart())
+                && (requested.getNamespaceURI().isEmpty() || requested.equals(actual));
+    }
+
+    static List<List<Region>> phases(List<Region> regions) {
+        var result = new ArrayList<List<Region>>();
+        int start = 0;
+        int remaining = Math.toIntExact(regions.stream().filter(r -> !r.manual()).count());
+        boolean mapped = false;
+        for (int i = 0; i < regions.size(); i++) {
+            var region = regions.get(i);
+            if (region.resetOutput() && mapped && remaining > 0) {
+                result.add(regions.subList(start, i));
+                start = i;
+                mapped = false;
+            }
+            if (!region.manual()) {
+                mapped = true;
+                remaining--;
+            }
+        }
+        result.add(regions.subList(start, regions.size()));
+        return result;
     }
 
     private String render(List<Region> regions) {
         var source = new StringBuilder("package ").append(packageName).append(";\n\n")
-                .append("@org.mapstruct.Mapper\npublic abstract class ").append(mapper).append(" {\n")
-                .append("    public final ").append(output.javaType()).append(" mapDraft(").append(input.javaType())
-                .append(" input) {\n")
-                .append("        java.util.Objects.requireNonNull(input, \"input\");\n")
-                .append("        var target = new ").append(output.javaType()).append("();\n");
+                .append("@org.mapstruct.Mapper\npublic abstract class ").append(mapper).append(" {\n");
         var hooks = new StringBuilder();
         int n = 0;
-        for (var region : regions) {
-            if (region.manual()) {
-                n++;
-                source.append("        var replacement").append(n).append(" = todo").append(n)
-                        .append("(input, target);\n")
-                        .append("        if (replacement").append(n).append(" != null) {\n")
-                        .append("            target = replacement").append(n).append(";\n")
-                        .append("        }\n");
-                hooks.append("\n    protected ").append(output.javaType()).append(" todo").append(n).append('(')
-                        .append(input.javaType()).append(" input, ").append(output.javaType()).append(" current) {\n")
-                        .append("        // TODO ESQL ").append(region.location()).append(" [")
-                        .append(region.construct()).append("]: ").append(region.todo()).append('\n')
-                        .append("        return null;\n    }\n");
-            } else {
-                statements(region.statements(), source, "        ");
+        int phaseNumber = 0;
+        for (var phase : phases(regions)) {
+            String name = ++phaseNumber == 1 ? "mapDraft" : "mapDraftPhase" + phaseNumber;
+            source.append("    public final ").append(output.javaType()).append(' ').append(name).append('(')
+                    .append(input.javaType()).append(" input) {\n")
+                    .append("        java.util.Objects.requireNonNull(input, \"input\");\n")
+                    .append("        var target = new ").append(output.javaType()).append("();\n");
+            for (var region : phase) {
+                if (region.manual()) {
+                    emitHook(region, ++n, source, hooks);
+                } else {
+                    statements(region.statements(), source, "        ");
+                }
             }
+            source.append("        return target;\n    }\n");
         }
-        source.append("        return target;\n    }\n").append(hooks);
+        source.append(hooks);
         readers.forEach((field, method) -> reader(field, method, source));
         writers.forEach((field, method) -> writer(field, method, source));
         return source.append("}\n").toString();
+    }
+
+    private void emitHook(Region region, int n, StringBuilder source, StringBuilder hooks) {
+        source.append("        var replacement").append(n).append(" = todo").append(n)
+                .append("(input, target);\n")
+                .append("        if (replacement").append(n).append(" != null) {\n")
+                .append("            target = replacement").append(n).append(";\n")
+                .append("        }\n");
+        hooks.append("\n    protected ").append(output.javaType()).append(" todo").append(n).append('(')
+                .append(input.javaType()).append(" input, ").append(output.javaType()).append(" current) {\n")
+                .append("        // TODO ESQL ").append(region.location()).append(" [")
+                .append(region.construct()).append("]: ").append(region.todo()).append('\n')
+                .append("        return null;\n    }\n");
+        if (region.continuation()) {
+            source.append("        if (!continueAfter").append(n).append("(input, target)) {\n")
+                    .append("            return target;\n        }\n");
+            hooks.append("\n    protected boolean continueAfter").append(n).append('(')
+                    .append(input.javaType()).append(" input, ").append(output.javaType()).append(" current) {\n")
+                    .append("        // TODO ESQL ").append(region.location()).append(" [")
+                    .append(region.construct()).append("]: Return false if the original branch exits here.\n")
+                    .append("        return true;\n    }\n");
+        }
     }
 
     private void statements(List<Statement> statements, StringBuilder source, String indent) {
@@ -202,7 +337,7 @@ public final class EsqlDraftMapStruct {
     }
 
     private void reader(Field field, String name, StringBuilder source) {
-        source.append("\n    private static java.lang.String ").append(name).append('(')
+        source.append("\n    private static ").append(valueType(field)).append(' ').append(name).append('(')
                 .append(input.javaType()).append(" root) {\n");
         String parent = "root";
         for (int i = 0; i < field.steps().size() - 1; i++) {
@@ -219,7 +354,10 @@ public final class EsqlDraftMapStruct {
 
     private void writer(Field field, String name, StringBuilder source) {
         source.append("\n    private static void ").append(name).append('(').append(output.javaType())
-                .append(" root, java.lang.String value) {\n");
+                .append(" root, ").append(valueType(field)).append(" value) {\n");
+        if (primitive(field)) {
+            source.append("        if (value == null) {\n            return;\n        }\n");
+        }
         String parent = "root";
         for (int i = 0; i < field.steps().size() - 1; i++) {
             var step = field.steps().get(i);
@@ -236,7 +374,16 @@ public final class EsqlDraftMapStruct {
                 .append("(value);\n    }\n");
     }
 
-    private static String report(List<Region> regions) {
+    private static int countAssignments(Statement statement) {
+        return switch (statement) {
+            case Assign ignored -> 1;
+            case Branch branch -> java.util.stream.Stream.concat(branch.whenTrue().stream(), branch.whenFalse().stream())
+                    .mapToInt(EsqlDraftMapStruct::countAssignments).sum();
+            default -> 0;
+        };
+    }
+
+    private static String report(List<Region> regions, Summary summary, boolean inferredNamespaces) {
         var report = new StringBuilder("""
                 # Черновой XML-маппер
 
@@ -247,15 +394,34 @@ public final class EsqlDraftMapStruct {
                 или вернуть замену. Пока метод возвращает null, текущий DTO остаётся прежним.
 
                 """);
+        report.append("Перенесено присваиваний XML: **").append(summary.assignments())
+                .append("**. Участков с TODO: **").append(summary.todos()).append("**.\n\n");
+        if (summary.assignments() == 0) {
+            report.append("**Ни одного присваивания XML не перенесено.** Причины перечислены ниже.\n\n");
+        }
+        if (inferredNamespaces) {
+            report.append("Некоторые пути без явно указанного пространства имён привязаны к единственному совпадению в XSD. ")
+                    .append("Сверьте эти пространства имён с реальным XML.\n\n");
+        }
+        var outputPhases = phases(regions);
         int n = 0;
-        for (var region : regions) {
-            report.append("- ").append(region.location()).append(" · ").append(region.construct()).append(" · ");
-            if (region.manual()) {
-                report.append("`todo").append(++n).append("`: ").append(region.todo());
-            } else {
-                report.append("перенесено в черновик");
+        for (int i = 0; i < outputPhases.size(); i++) {
+            if (outputPhases.size() > 1) {
+                String entryPoint = i == 0 ? "mapDraft" : "mapDraftPhase" + (i + 1);
+                report.append("\n## `").append(entryPoint).append("`\n\n");
             }
-            report.append('\n');
+            for (var region : outputPhases.get(i)) {
+                report.append("- ").append(region.location()).append(" · ").append(region.construct()).append(" · ");
+                if (region.manual()) {
+                    report.append("`todo").append(++n).append("`: ").append(region.todo());
+                    if (region.continuation()) {
+                        report.append(" Условие продолжения: `continueAfter").append(n).append("`.");
+                    }
+                } else {
+                    report.append("перенесено в черновик");
+                }
+                report.append('\n');
+            }
         }
         return report.toString();
     }

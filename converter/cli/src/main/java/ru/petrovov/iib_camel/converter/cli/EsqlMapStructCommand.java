@@ -80,8 +80,11 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
                     var summary = EsqlDraftMapStruct.generate(esql, sourceXsd, targetXsd, root(sourceRoot),
                             root(targetRoot), packageName == null ? "esql.generated" : packageName,
                             mapperName == null ? "EsqlMapper" : mapperName, output, command.getErr());
-                    command.getOut().println("Черновик XML-маппера: %d перенесённых участков, %d TODO · %s"
-                            .formatted(summary.automaticRegions(), summary.todos(), output));
+                    command.getOut().println("Черновик XML-маппера: %d присваиваний XML, %d TODO · %s"
+                            .formatted(summary.assignments(), summary.todos(), output));
+                    if (summary.assignments() == 0) {
+                        command.getErr().println("Ни одного присваивания XML не перенесено. См. draft-report.md.");
+                    }
                     return 0;
                 }
                 if (splitFlow) {

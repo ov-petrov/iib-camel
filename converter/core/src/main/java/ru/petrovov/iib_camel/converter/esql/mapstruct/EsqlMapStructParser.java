@@ -52,6 +52,38 @@ public final class EsqlMapStructParser {
         return new Parser(Objects.requireNonNull(source, "source"), payloadMode).parse();
     }
 
+    static List<Statement> draftStatements(String source, Map<String, Path> aliases, Map<String, String> namespaces) {
+        var parser = draftParser(source, aliases, namespaces);
+        var result = new ArrayList<Statement>();
+        if (parser.current.is("SET")) {
+            result.add(parser.assignment());
+        } else if (parser.current.is("IF")) {
+            result.add(parser.branch(0));
+        } else {
+            parser.declaration(result);
+        }
+        parser.expect(Kind.EOF, "end of draft statement");
+        if (result.isEmpty()) {
+            aliases.putAll(parser.aliases);
+            namespaces.putAll(parser.namespaces);
+        }
+        return result;
+    }
+
+    static Path draftPath(String source, Map<String, Path> aliases, Map<String, String> namespaces) {
+        var parser = draftParser(source, aliases, namespaces);
+        var path = parser.path();
+        parser.expect(Kind.EOF, "end of draft path");
+        return path;
+    }
+
+    private static Parser draftParser(String source, Map<String, Path> aliases, Map<String, String> namespaces) {
+        var parser = new Parser(source, true);
+        parser.aliases.putAll(aliases);
+        parser.namespaces.putAll(namespaces);
+        return parser;
+    }
+
     private static IllegalArgumentException error(Position position, String reason) {
         return new IllegalArgumentException(
                 "ESQL %d:%d: %s".formatted(position.line(), position.column(), reason));

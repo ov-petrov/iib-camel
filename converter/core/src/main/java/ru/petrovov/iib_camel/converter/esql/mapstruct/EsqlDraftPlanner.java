@@ -1,14 +1,18 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowTokens.Token;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
@@ -18,7 +22,12 @@ import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
 
 public final class EsqlDraftPlanner {
 
-    public record Region(Position start, int endLine, String construct, List<Statement> statements, String todo) {
+    public record Region(Position start, int endLine, String construct, List<Statement> statements, String todo,
+                         boolean continuation, boolean resetOutput) {
+        public Region(Position start, int endLine, String construct, List<Statement> statements, String todo) {
+            this(start, endLine, construct, statements, todo, false, false);
+        }
+
         public Region {
             statements = List.copyOf(statements);
         }
@@ -28,7 +37,7 @@ public final class EsqlDraftPlanner {
         }
 
         public Region manual(String reason) {
-            return new Region(start, endLine, construct, List.of(), reason);
+            return new Region(start, endLine, construct, List.of(), reason, continuation, resetOutput);
         }
 
         public String location() {
@@ -36,20 +45,18 @@ public final class EsqlDraftPlanner {
         }
     }
 
-    private record Declaration(String name, String source, boolean reference) {
-    }
-
-    private static final String HEADER = "CREATE COMPUTE MODULE Draft CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN\n";
     private static final Set<String> OPERATORS = Set.of("SET", "DECLARE", "IF", "CASE", "BEGIN", "WHILE",
             "FOR", "REPEAT", "LOOP", "CALL", "PROPAGATE", "RETURN", "THROW", "RESIGNAL", "EVAL",
             "CREATE", "DELETE", "MOVE", "ATTACH", "DETACH", "INSERT", "UPDATE", "PASSTHRU",
             "COMMIT", "ROLLBACK", "LOG", "LEAVE", "ITERATE");
-    private static final Set<String> EXITS = Set.of("RETURN", "PROPAGATE", "THROW", "RESIGNAL", "EVAL");
+    private static final Set<String> EXITS = Set.of("RETURN", "THROW", "RESIGNAL");
 
     private final String source;
     private final List<Token> tokens;
     private final EsqlRoutineIndex index;
-    private final List<Declaration> declarations = new ArrayList<>();
+    private final Map<String, Path> aliases = new HashMap<>();
+    private final Map<String, String> namespaces = new HashMap<>();
+    private final Set<String> references = new HashSet<>();
 
     private EsqlDraftPlanner(String source) {
         this.source = source;
@@ -111,9 +118,13 @@ public final class EsqlDraftPlanner {
                 }
             } else {
                 String construct = kind.equals("SET") && contains(start, end, "VALUE", "=") ? "SET VALUE" : kind;
-                chapters.add(region(start, end, construct, List.of(), instruction(construct)));
-                forgetChangedReferences(start, end);
-                if (mayExit(start, end)) {
+                boolean resetOutput = replacesOutput(operator);
+                boolean continuation = !EXITS.contains(kind) && mayExit(operator, end);
+                var token = tokens.get(start);
+                chapters.add(new Region(new Position(token.line(), token.column()), tokens.get(end - 1).line(),
+                        construct, List.of(), instruction(construct), continuation, resetOutput));
+                forgetChangedReferences(operator, end, main.module());
+                if (EXITS.contains(kind)) {
                     if (end < limit) {
                         chapters.add(region(end, limit, "After control boundary", List.of(),
                                 "Transfer the remaining branch or document separately; executing it unconditionally changes ESQL behavior."));
@@ -127,6 +138,14 @@ public final class EsqlDraftPlanner {
     }
 
     private void readModuleNamespaces(EsqlRoutineIndex.Routine main) {
+        for (int i = 0; i < main.module(); i++) {
+            var routine = index.at(i);
+            if (routine != null) {
+                i = routine.end() - 1;
+            } else if (at(i, "DECLARE") && at(i + 2, "NAMESPACE") && at(i + 4, ";")) {
+                statements(i, i + 5, "DECLARE");
+            }
+        }
         for (int start = main.module() + 4; start < main.start();) {
             var routine = index.at(start);
             if (routine != null) {
@@ -150,23 +169,22 @@ public final class EsqlDraftPlanner {
         if (kind.equals("DECLARE") && !at(start + 2, "NAMESPACE") && !at(start + 2, "REFERENCE")) {
             return null;
         }
-        if (kind.equals("DECLARE") && at(start + 2, "REFERENCE")
-                && (at(start + 4, "ENVIRONMENT") || contains(start, end, "["))) {
-            return null;
-        }
-        try {
-            var preamble = new StringBuilder(HEADER);
-            for (var declaration : declarations) {
-                preamble.append(declaration.source()).append('\n');
+        if (kind.equals("DECLARE") && at(start + 2, "REFERENCE")) {
+            String name = tokens.get(start + 1).text();
+            references.add(name);
+            if (at(start + 4, "ENVIRONMENT") || contains(start, end, "[")) {
+                return null;
             }
-            String snippet = snippet(start, end);
-            var program = EsqlMapStructParser.parse(preamble + snippet + "\nEND; END MODULE;", true);
-            if (kind.equals("DECLARE") && program.statements().isEmpty()) {
-                declarations.add(new Declaration(tokens.get(start + 1).text(), snippet, at(start + 2, "REFERENCE")));
+            if (end == start + 8 && at(start + 3, "TO") && at(start + 5, ".")
+                    && at(start + 6, "XMLNSC") && (at(start + 4, "INPUTROOT") || at(start + 4, "OUTPUTROOT"))) {
+                Root root = at(start + 4, "INPUTROOT") ? Root.INPUT : Root.OUTPUT;
+                aliases.put(name, new Path(root, List.of()));
                 return List.of();
             }
-            return !program.statements().isEmpty() && program.statements().stream().allMatch(EsqlDraftPlanner::pure)
-                    ? program.statements() : null;
+        }
+        try {
+            var result = EsqlMapStructParser.draftStatements(snippet(start, end), aliases, namespaces);
+            return result.stream().allMatch(EsqlDraftPlanner::pure) ? result : null;
         } catch (IllegalArgumentException e) {
             return null;
         }
@@ -191,26 +209,104 @@ public final class EsqlDraftPlanner {
         };
     }
 
-    private void forgetChangedReferences(int start, int end) {
-        if (contains(start, end, "MOVE") || contains(start, end, "CREATE") && contains(start, end, "AS")
-                || contains(start, end, "DETACH") || contains(start, end, "DELETE")) {
-            declarations.removeIf(Declaration::reference);
-        } else if (contains(start, end, "CALL")) {
-            for (int i = start + 1; i < end - 1; i++) {
-                if ((at(i - 1, "(") || at(i - 1, ",")) && (at(i + 1, ")") || at(i + 1, ","))) {
-                    String argument = tokens.get(i).text();
-                    if (declarations.stream().anyMatch(d -> d.reference() && d.name().equals(argument))) {
-                        declarations.removeIf(Declaration::reference);
-                        break;
+    private boolean replacesOutput(int start) {
+        boolean delete = at(start, "DELETE") && at(start + 1, "FIELD");
+        int path = start + (delete ? 2 : 1);
+        return (delete || at(start, "SET")) && at(path, "OUTPUTROOT") && at(path + 1, ".")
+                && at(path + 2, "XMLNSC") && at(path + 3, delete ? ";" : "=");
+    }
+
+    private void forgetChangedReferences(int start, int end, int module) {
+        for (int i = start; i < end - 1; i++) {
+            if (at(i - 1, ".") || at(i - 1, ":")) {
+                continue;
+            }
+            if (replacesOutput(i)) {
+                aliases.values().removeIf(path -> path.root() == Root.OUTPUT);
+            } else if (at(i, "MOVE")) {
+                aliases.remove(tokens.get(i + 1).text());
+            } else if (at(i, "CREATE")) {
+                int as = until(i + 1, end, "AS");
+                if (at(as, "AS") && as + 1 < end) {
+                    String name = tokens.get(as + 1).text();
+                    Path path = i == start && at(i + 1, "FIELD") && as + 3 == end
+                            ? staticPath(i + 2, as) : null;
+                    if (path != null && references.contains(name)) {
+                        aliases.put(name, path);
+                    } else {
+                        aliases.remove(name);
                     }
                 }
+            } else if (at(i, "DELETE") && at(i + 1, "FIELD") || at(i, "DETACH")) {
+                int target = i + (at(i, "DELETE") ? 2 : 1);
+                int stop = until(target, end, ";");
+                var deleted = staticPath(target, stop);
+                if (deleted != null) {
+                    aliases.values().removeIf(path -> within(path, deleted));
+                } else if (target < stop) {
+                    aliases.remove(tokens.get(target).text());
+                }
+            } else if (at(i, "CALL")) {
+                forgetOutParameters(i + 1, end, module);
+            }
+        }
+    }
+
+    private Path staticPath(int start, int end) {
+        if (start >= end) {
+            return null;
+        }
+        try {
+            return EsqlMapStructParser.draftPath(snippet(start, end), aliases, namespaces);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private int until(int start, int end, String word) {
+        int i = start;
+        while (i < end && !at(i, ";") && !at(i, word)) {
+            i++;
+        }
+        return i;
+    }
+
+    private static boolean within(Path path, Path parent) {
+        int length = parent.segments().size();
+        return path.root() == parent.root() && path.segments().size() >= length
+                && path.segments().subList(0, length).equals(parent.segments());
+    }
+
+    private void forgetOutParameters(int start, int end, int module) {
+        var call = index.callAt(start);
+        if (call == null) {
+            return;
+        }
+        var routine = index.resolve(call, module);
+        int depth = 0;
+        int argument = call.arguments() + 1;
+        int ordinal = 0;
+        for (int i = argument; i < end; i++) {
+            if (depth == 0 && (at(i, ",") || at(i, ")"))) {
+                if (i == argument + 1 && index.mayWriteArgument(routine, ordinal)) {
+                    aliases.remove(tokens.get(argument).text());
+                }
+                if (at(i, ")")) {
+                    break;
+                }
+                ordinal++;
+                argument = i + 1;
+            } else if (at(i, "(") || at(i, "[")) {
+                depth++;
+            } else if (at(i, ")") || at(i, "]")) {
+                depth--;
             }
         }
     }
 
     private boolean mayExit(int start, int end) {
         for (int i = start; i < end; i++) {
-            if (!at(i - 1, ".") && (EXITS.contains(word(i)) || at(i, "DECLARE")
+            if (!at(i - 1, ".") && !at(i - 1, ":") && (EXITS.contains(word(i)) || at(i, "EVAL") || at(i, "DECLARE")
                     && (at(i + 1, "EXIT") || at(i + 1, "CONTINUE")) && at(i + 2, "HANDLER"))) {
                 return true;
             }
@@ -257,7 +353,8 @@ public final class EsqlDraftPlanner {
             case "CALL" -> "Implement the routine and its effects on the XML or working values.";
             case "IF", "CASE" -> "Implement the original condition, branches and any early exit without flattening them.";
             case "FOR", "WHILE", "REPEAT", "LOOP" -> "Implement the loop and preserve the order of collection items.";
-            case "PROPAGATE", "RETURN", "THROW", "RESIGNAL" -> "Handle this control boundary outside the automatic field mapping.";
+            case "PROPAGATE" -> "Handle delivery and output-tree lifetime separately; execution continues.";
+            case "RETURN", "THROW", "RESIGNAL" -> "Handle this control boundary outside the automatic field mapping.";
             case "DECLARE", "MOVE" -> "Restore the variable or reference semantics before using dependent fields.";
             case "SET", "SET VALUE" -> "Translate the original assignment, its inputs, and null/field semantics.";
             default -> "Transfer this ESQL operation and its effects explicitly.";

@@ -34,6 +34,9 @@ public final class XsdDtoModel {
     private static final QName STRING = new QName(XMLConstants.W3C_XML_SCHEMA_NS_URI, "string");
     private static final QName ANY_TYPE = new QName(XMLConstants.W3C_XML_SCHEMA_NS_URI, "anyType");
     private static final String JAVA_STRING = "java.lang.String";
+    private static final Set<String> DRAFT_SCALARS = Set.of(JAVA_STRING, "java.math.BigDecimal", "java.math.BigInteger",
+            "int", "long", "short", "byte", "boolean", "double", "float", "java.lang.Integer", "java.lang.Long",
+            "java.lang.Short", "java.lang.Byte", "java.lang.Boolean", "java.lang.Double", "java.lang.Float");
     private static final int MAX_SCHEMA_DEPTH = 64;
 
     private XsdDtoModel() {
@@ -144,11 +147,15 @@ public final class XsdDtoModel {
 
         private void inspectChildren(XSType type, String javaType, List<QName> path, List<NodeStep> steps,
                                      Set<String> ancestors) {
+            if (draft) {
+                inspectDraftChildren(javaType, path, steps, ancestors);
+                return;
+            }
             var complex = type.asComplexType();
             if (complex == null || complex.isMixed() || complex.isAbstract()
                     || !isNamedType(complex.getBaseType(), ANY_TYPE) || !complex.getSubtypes().isEmpty()
-                    || complex.getRedefinedBy() != null || (!draft && (!complex.getAttributeUses().isEmpty()
-                    || complex.getAttributeWildcard() != null))) {
+                    || complex.getRedefinedBy() != null || !complex.getAttributeUses().isEmpty()
+                    || complex.getAttributeWildcard() != null) {
                 throw error(path, "expected a concrete, non-derived sequence without mixed content or attributes");
             }
             var sequence = sequence(complex, path);
@@ -160,16 +167,31 @@ public final class XsdDtoModel {
             var declaredFields = boundFields(bean, path);
             var seen = new HashSet<QName>();
             for (var particle : sequence.getChildren()) {
-                try {
-                    inspectElement(particle, path, steps, ancestors, bean, declaredFields, seen);
-                } catch (IllegalArgumentException e) {
-                    if (!draft) {
-                        throw e;
+                inspectElement(particle, path, steps, ancestors, bean, declaredFields, seen);
+            }
+            if (seen.size() != declaredFields.size()) {
+                throw error(path, "the generated bean contains additional properties outside the mapping profile");
+            }
+        }
+
+        private void inspectDraftChildren(String javaType, List<QName> path, List<NodeStep> steps,
+                                          Set<String> ancestors) {
+            var bean = classes.get(javaType);
+            if (bean == null || (bean.implClass.mods().getValue() & JMod.ABSTRACT) != 0) {
+                return;
+            }
+            var seen = new HashSet<QName>();
+            for (var owner = bean; owner != null; owner = owner.getSuperClass()) {
+                var declared = boundFields(owner, path);
+                for (var field : declared.values()) {
+                    if (field.getPropertyInfo().getSchemaComponent() instanceof XSParticle particle) {
+                        try {
+                            inspectElement(particle, path, steps, ancestors, owner, declared, seen);
+                        } catch (IllegalArgumentException ignored) {
+                            continue;
+                        }
                     }
                 }
-            }
-            if (!draft && seen.size() != declaredFields.size()) {
-                throw error(path, "the generated bean contains additional properties outside the mapping profile");
             }
         }
 
@@ -200,8 +222,9 @@ public final class XsdDtoModel {
             NodeStep step = accessors(bean, field, minOccurs, maxOccurs, childPath);
             var childSteps = append(steps, step);
             nodes.put(childPath, new Node(childSteps));
-            if (isNamedType(child.getType(), STRING) && child.getType().isSimpleType()) {
-                if (!JAVA_STRING.equals(step.javaType())) {
+            if (child.getType().isSimpleType() && (draft ? DRAFT_SCALARS.contains(step.javaType())
+                    : isNamedType(child.getType(), STRING))) {
+                if (!draft && !JAVA_STRING.equals(step.javaType())) {
                     throw error(childPath, "xs:string does not bind to java.lang.String");
                 }
                 if (childSteps.stream().noneMatch(NodeStep::collection)) {
@@ -268,7 +291,9 @@ public final class XsdDtoModel {
             var rawType = field.getRawType();
             String accessorType = rawType.fullName();
             var getter = bean.implClass.methods().stream().filter(method ->
-                    method.name().equals("get" + suffix) && method.params().isEmpty()
+                    (method.name().equals("get" + suffix) || (("boolean".equals(accessorType)
+                            || "java.lang.Boolean".equals(accessorType)) && method.name().equals("is" + suffix)))
+                            && method.params().isEmpty()
                             && method.type().fullName().equals(accessorType)
                             && (method.mods().getValue() & JMod.PUBLIC) != 0).findFirst();
             var setter = bean.implClass.methods().stream().filter(method ->
