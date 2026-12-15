@@ -40,3 +40,8 @@ CLI использует кодировки стандартных потоко�
 chcp 65001
 java -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -jar cli\target\converter.jar --help
 ```
+
+### Эксперимент с парсером EXXETA
+
+[Отдельный пробник EXXETA](experiments/exxeta-frontend/README.md) показывает узлы и позиции в ESQL без генерации Java.
+Он не входит в сборку CLI и не меняет поведение `--split-flow`.

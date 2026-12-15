@@ -1,0 +1,8 @@
+CREATE COMPUTE MODULE OneStatement
+    CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+        SET OutputRoot.XMLNSC.Result.Label = MakeLabel();
+        RETURN TRUE;
+    END;
+    CREATE FUNCTION MakeLabel() RETURNS CHARACTER
+        RETURN 'sample';
+END MODULE;
