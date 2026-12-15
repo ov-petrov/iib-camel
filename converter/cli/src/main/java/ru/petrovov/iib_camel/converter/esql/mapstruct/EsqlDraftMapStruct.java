@@ -48,7 +48,7 @@ public final class EsqlDraftMapStruct {
 
     public static Summary generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
                                    QName targetRoot, String packageName, String requestedMapper, Path destination,
-                                   PrintWriter diagnostics, boolean emitTests, Path fixturesDirectory) throws Exception {
+                                   PrintWriter diagnostics, Path fixturesDirectory) throws Exception {
         if (!SourceVersion.isName(packageName, SourceVersion.RELEASE_21)
                 || !SourceVersion.isIdentifier(requestedMapper) || SourceVersion.isKeyword(requestedMapper)) {
             throw new IllegalArgumentException("Invalid package or mapper name");
@@ -86,9 +86,7 @@ public final class EsqlDraftMapStruct {
                     outputType=%s
                     mapper=%s.%s
                     """.formatted(sourceDto.javaType(), targetDto.javaType(), packageName, mapper));
-            if (emitTests) {
-                generator.writeTests(bundle, regions, fixturesDirectory);
-            }
+            generator.writeTests(bundle, regions, fixturesDirectory);
             Files.move(bundle, deliver);
             return summary;
         } finally {
@@ -141,15 +139,17 @@ public final class EsqlDraftMapStruct {
     }
 
     private static List<EsqlMapperTestGenerator.Fixture> readFixtures(Path directory) throws IOException {
-        if (directory == null) {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
             return List.of();
         }
         var fixtures = new ArrayList<EsqlMapperTestGenerator.Fixture>();
         try (var entries = Files.list(directory)) {
             var scenarios = entries.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                    .filter(path -> Files.exists(path.resolve("input.xml"), LinkOption.NOFOLLOW_LINKS)
+                            || Files.exists(path.resolve("expected.xml"), LinkOption.NOFOLLOW_LINKS))
                     .sorted().limit(51).toList();
-            if (scenarios.isEmpty() || scenarios.size() > 50) {
-                throw new IllegalArgumentException("--test-fixtures requires between 1 and 50 scenario directories");
+            if (scenarios.size() > 50) {
+                throw new IllegalArgumentException("Expected at most 50 XML scenarios in " + directory);
             }
             for (var scenario : scenarios) {
                 fixtures.add(new EsqlMapperTestGenerator.Fixture(scenario.getFileName().toString(),

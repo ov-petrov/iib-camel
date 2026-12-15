@@ -1619,7 +1619,10 @@ class EsqlXsdMapStructEndToEndTest {
     URLClassLoader compile(Path root, Class<?>... testDependencies) throws Exception {
         List<Path> sources;
         try (var files = Files.walk(root)) {
-            sources = files.filter(path -> path.toString().endsWith(".java")).sorted().toList();
+            Path testRoot = root.resolve("tests");
+            sources = files.filter(path -> path.toString().endsWith(".java"))
+                    .filter(path -> testDependencies.length != 0 || !path.startsWith(testRoot))
+                    .sorted().toList();
         }
         assertFalse(sources.isEmpty(), "CLI did not emit Java sources");
 

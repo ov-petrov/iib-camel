@@ -52,12 +52,6 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
     @Option(names = "--draft-mapper", description = "Создать неполный XML-маппер с TODO вместо непреобразованных участков.")
     boolean draftMapper;
 
-    @Option(names = "--generate-test", description = "Создать JUnit-тест для --draft-mapper.")
-    boolean generateTest;
-
-    @Option(names = "--test-fixtures", description = "Каталог сценариев с input.xml и expected.xml для JUnit-теста.")
-    Path testFixtures;
-
     @Spec
     CommandSpec spec;
 
@@ -65,10 +59,6 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
     public Integer call() {
         var command = spec.commandLine();
         try {
-            boolean emitTests = generateTest || testFixtures != null;
-            if (emitTests && (!draftMapper || bindingsFile != null || splitFlow)) {
-                throw new IllegalArgumentException("--generate-test and --test-fixtures require --draft-mapper");
-            }
             var esql = Files.readString(input);
             if (bindingsFile != null) {
                 if (sourceXsd != null || targetXsd != null || sourceRoot != null
@@ -84,7 +74,7 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
                     var summary = EsqlDraftMapStruct.generate(esql, sourceXsd, targetXsd, root(sourceRoot),
                             root(targetRoot), packageName == null ? "esql.generated" : packageName,
                             mapperName == null ? "EsqlMapper" : mapperName, output, command.getErr(),
-                            emitTests, testFixtures);
+                            input.toAbsolutePath().normalize().resolveSibling("cases"));
                     command.getOut().println("Черновик XML-маппера: %d присваиваний XML, %d TODO · %s"
                             .formatted(summary.assignments(), summary.todos(), output));
                     if (summary.assignments() == 0) {

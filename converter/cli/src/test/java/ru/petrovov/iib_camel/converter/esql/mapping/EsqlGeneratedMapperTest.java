@@ -62,7 +62,7 @@ class EsqlGeneratedMapperTest {
 
     @Test
     void generatedAssertionsRejectAnOmittedLeafReversedCoalesceAndLostNullAssignment() throws Exception {
-        var bundle = draft(ESQL, "--draft-mapper", "--generate-test");
+        var bundle = draft(ESQL);
         assertTrue(Files.isRegularFile(bundle.resolve("tests/esql/generated/EsqlMapperDraftTest.java")));
         assertTrue(Files.isRegularFile(bundle.resolve("tests/pom.xml")));
         var coverage = Files.readString(bundle.resolve("tests/test-coverage.md"));
@@ -73,7 +73,7 @@ class EsqlGeneratedMapperTest {
                 ESQL.replace("SET dst.Copies.Title = src.First;", ""),
                 ESQL.replace("src.First, src.Second", "src.Second, src.First"),
                 ESQL.replace("SET dst.Cleared = NULL;", ""))) {
-            var altered = draft(mutation, "--draft-mapper");
+            var altered = draft(mutation);
             Files.copy(altered.resolve(MAPPER), bundle.resolve(MAPPER), StandardCopyOption.REPLACE_EXISTING);
             assertGeneratedFailure(bundle);
         }
@@ -81,7 +81,7 @@ class EsqlGeneratedMapperTest {
 
     @Test
     void xmlExamplesDistinguishEmptyFromMissingAndUseIndependentExpectedDocuments() throws Exception {
-        var fixtures = Files.createDirectory(temporary.resolve("fixtures"));
+        var fixtures = Files.createDirectory(temporary.resolve("cases"));
         fixture(fixtures, "first", "<Palette><Pair><First>blue</First><Second>red</Second></Pair></Palette>",
                 "<Chart><Copies><Title>blue</Title><Subtitle>red</Subtitle></Copies><Caption>blue</Caption></Chart>");
         fixture(fixtures, "second", "<Palette><Pair><Second>red</Second></Pair></Palette>",
@@ -90,22 +90,22 @@ class EsqlGeneratedMapperTest {
                 "<Chart><Copies><Title/><Subtitle>red</Subtitle></Copies><Caption/></Chart>");
         fixture(fixtures, "missing", "<Palette/>", "<Chart><Caption>fallback</Caption></Chart>");
 
-        var bundle = draft(ESQL, "--draft-mapper", "--generate-test", "--test-fixtures", fixtures.toString());
+        var bundle = draftInFixtureDirectory(ESQL);
         runTests(bundle);
 
         Files.writeString(fixtures.resolve("missing/expected.xml"), "<Chart><Caption/></Chart>");
-        var mismatch = draft(ESQL, "--draft-mapper", "--generate-test", "--test-fixtures", fixtures.toString());
+        Files.move(bundle, temporary.resolve("first-bundle"));
+        var mismatch = draftInFixtureDirectory(ESQL);
         assertGeneratedFailure(mismatch);
     }
 
     @Test
     void incompleteFixtureDoesNotPublishAPartialBundle() throws Exception {
-        var fixtures = Files.createDirectory(temporary.resolve("fixtures"));
+        var fixtures = Files.createDirectory(temporary.resolve("cases"));
         Files.writeString(Files.createDirectory(fixtures.resolve("missing")).resolve("input.xml"), "<Palette/>");
         cli.temporary = temporary;
         var generation = cli.stageSources(ESQL, SOURCE, TARGET);
-        var result = EsqlXsdMapStructEndToEndTest.generate(generation,
-                "--draft-mapper", "--test-fixtures", fixtures.toString());
+        var result = EsqlXsdMapStructEndToEndTest.generate(generation, "--draft-mapper");
         assertEquals(2, result.exitCode(), result.diagnostics());
         assertTrue(result.diagnostics().contains("expected.xml"), result.diagnostics());
         assertFalse(Files.exists(generation.output()));
@@ -113,12 +113,12 @@ class EsqlGeneratedMapperTest {
 
     @Test
     void generatedXmlTestRejectsDoctypesBeforeResolvingEntities() throws Exception {
-        var fixtures = Files.createDirectory(temporary.resolve("fixtures"));
+        var fixtures = Files.createDirectory(temporary.resolve("cases"));
         fixture(fixtures, "doctype", """
                 <!DOCTYPE Palette [<!ENTITY shade SYSTEM "urn:example:shade">]>
                 <Palette><Pair><First>&shade;</First></Pair></Palette>
                 """, "<Chart/>");
-        var bundle = draft(ESQL, "--draft-mapper", "--test-fixtures", fixtures.toString());
+        var bundle = draftInFixtureDirectory(ESQL);
         var failure = assertThrows(InvocationTargetException.class, () -> runTests(bundle));
         var error = assertInstanceOf(SAXParseException.class, failure.getCause());
         assertTrue(error.getMessage().contains("DOCTYPE"), error::getMessage);
@@ -130,10 +130,18 @@ class EsqlGeneratedMapperTest {
         Files.writeString(directory.resolve("expected.xml"), expected);
     }
 
-    private Path draft(String esql, String... options) throws Exception {
-        cli.temporary = Files.createTempDirectory(temporary, "generation");
+    private Path draft(String esql) throws Exception {
+        return draft(esql, Files.createTempDirectory(temporary, "generation"));
+    }
+
+    private Path draftInFixtureDirectory(String esql) throws Exception {
+        return draft(esql, temporary);
+    }
+
+    private Path draft(String esql, Path directory) throws Exception {
+        cli.temporary = directory;
         var generation = cli.stageSources(esql, SOURCE, TARGET);
-        var result = EsqlXsdMapStructEndToEndTest.generate(generation, options);
+        var result = EsqlXsdMapStructEndToEndTest.generate(generation, "--draft-mapper");
         assertEquals(0, result.exitCode(), result.diagnostics());
         return generation.output();
     }
