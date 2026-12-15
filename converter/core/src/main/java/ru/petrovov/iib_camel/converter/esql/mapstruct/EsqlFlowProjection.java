@@ -50,10 +50,14 @@ public final class EsqlFlowProjection {
     private boolean unsafe;
 
     private EsqlFlowProjection(String source, boolean iterative) {
-        this.source = source;
+        this(new EsqlRoutineExpansion.Expanded(source), iterative);
+    }
+
+    private EsqlFlowProjection(EsqlRoutineExpansion.Expanded expanded, boolean iterative) {
+        this.source = expanded.text();
         this.iterative = iterative;
         this.projected = source.toCharArray();
-        this.tokens = new EsqlFlowTokens(source).scan();
+        this.tokens = expanded.scan(source);
     }
 
     public static Result project(String source) {
@@ -65,9 +69,14 @@ public final class EsqlFlowProjection {
     }
 
     public static Result review(String source, boolean iterative) {
+        return review(new EsqlRoutineExpansion.Expanded(Objects.requireNonNull(source, "source")), iterative);
+    }
+
+    public static Result review(EsqlRoutineExpansion.Expanded expanded, boolean iterative) {
+        String source = expanded.text();
         EsqlFlowProjection analysis;
         try {
-            analysis = new EsqlFlowProjection(Objects.requireNonNull(source, "source"), iterative);
+            analysis = new EsqlFlowProjection(expanded, iterative);
         } catch (EsqlFlowTokens.Failure e) {
             var prefix = new EsqlFlowProjection(source.substring(0, e.location().start()), iterative);
             return prefix.inventory(e, "Ошибка чтения ESQL. Проверена только часть до указанной позиции.");
@@ -592,7 +601,7 @@ public final class EsqlFlowProjection {
                                 + "Перенесите вызов явно, чтобы не потерять присваивание.";
                     }
                 }
-                if (callee != null && routines.mayWriteArgument(callee, ordinal)) {
+                if (i > argument && callee != null && routines.mayWriteArgument(callee, ordinal)) {
                     return "CALL с выходным параметром нельзя пропустить при переносе XML-маппинга.";
                 }
                 if (matches(i, ")")) {

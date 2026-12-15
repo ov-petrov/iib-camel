@@ -43,15 +43,15 @@ public final class EsqlDraftPlanner {
     private final Map<String, String> namespaces = new HashMap<>();
     private final Set<String> references = new HashSet<>();
 
-    private EsqlDraftPlanner(String source) {
-        this.source = source;
-        tokens = new EsqlFlowTokens(source).scan();
+    private EsqlDraftPlanner(EsqlRoutineExpansion.Expanded expanded) {
+        source = expanded.text();
+        tokens = expanded.scan(source);
         index = EsqlRoutineIndex.scan(tokens);
     }
 
     public static List<Region> plan(String source) {
         try {
-            return new EsqlDraftPlanner(EsqlRoutineExpansion.expand(source, true)).plan();
+            return new EsqlDraftPlanner(EsqlRoutineExpansion.expandMapped(source, true)).plan();
         } catch (EsqlFlowTokens.Failure e) {
             return List.of(new Region(new Position(1, 1), lastLine(source), "Main", List.of(),
                     "Confirm statement boundaries before transferring this ESQL file; stopped at "

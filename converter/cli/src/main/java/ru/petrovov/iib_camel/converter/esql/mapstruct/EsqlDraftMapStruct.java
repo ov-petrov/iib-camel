@@ -276,7 +276,12 @@ public final class EsqlDraftMapStruct {
     private void emitBlock(List<Statement> block, StringBuilder source, boolean updating, String indent) {
         int start = 0;
         for (int i = 0; i < block.size(); i++) {
-            if (block.get(i) instanceof Branch branch && needsGuard(branch, updating)) {
+            if (block.get(i) instanceof Assign assign && nestedDelete(assign)) {
+                emitFields(block.subList(start, i), source, updating, indent);
+                clearPrevious(EsqlXsdMapStructGenerator.Field.from(field(assign.target())), source, indent);
+                start = i + 1;
+                updating = true;
+            } else if (block.get(i) instanceof Branch branch && needsGuard(branch, updating)) {
                 emitFields(block.subList(start, i), source, updating, indent);
                 source.append(indent).append("if (").append(mappings.condition(branch, null)).append(") {\n");
                 emitBlock(branch.whenTrue(), source, true, indent + "    ");
@@ -347,7 +352,20 @@ public final class EsqlDraftMapStruct {
             .append("(null);\n").append(indent).append("}\n");
     }
 
+    private boolean nestedDelete(Statement statement) {
+        return switch (statement) {
+            case Assign assign -> assign.value() instanceof EsqlMapping.NullValue
+                    && field(assign.target()).steps().size() > 1;
+            case Branch branch -> branch.whenTrue().stream().anyMatch(this::nestedDelete)
+                    || branch.whenFalse().stream().anyMatch(this::nestedDelete);
+            default -> false;
+        };
+    }
+
     private boolean needsGuard(Branch branch, boolean updating) {
+        if (nestedDelete(branch)) {
+            return true;
+        }
         for (var group : mappings.group(List.of(branch)).entrySet()) {
             boolean primitive = BOXED.containsKey(group.getKey().steps().getLast().javaType());
             if ((updating || primitive) && !alwaysAssigned(group.getValue())) {

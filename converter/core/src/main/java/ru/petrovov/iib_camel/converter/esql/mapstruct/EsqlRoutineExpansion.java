@@ -3,6 +3,7 @@ package ru.petrovov.iib_camel.converter.esql.mapstruct;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowTokens.Token;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlRoutineIndex.Call;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlRoutineIndex.Routine;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 
 import java.util.*;
 
@@ -27,18 +28,80 @@ public final class EsqlRoutineExpansion {
         index = EsqlRoutineIndex.scan(tokens);
     }
 
+    private record Edit(int end, int originalEnd, Token call) {
+    }
+
+    public static final class Expanded {
+        private final String text;
+        private final NavigableMap<Integer, Edit> edits;
+        private final NavigableMap<Integer, Integer> lines = new TreeMap<>();
+
+        Expanded(String source) {
+            this(source, source, Collections.emptyNavigableMap());
+        }
+
+        private Expanded(String source, String text, NavigableMap<Integer, Edit> edits) {
+            this.text = text;
+            this.edits = edits;
+            if (!edits.isEmpty()) {
+                lines.put(source.startsWith("\uFEFF") ? 1 : 0, 1);
+                for (int i = 0; i < source.length(); i++) {
+                    if (source.charAt(i) == '\n' || source.charAt(i) == '\r') {
+                        if (source.startsWith("\r\n", i)) {
+                            i++;
+                        }
+                        lines.put(i + 1, lines.size() + 1);
+                    }
+                }
+            }
+        }
+
+        public String text() {
+            return text;
+        }
+
+        Position position(int offset, int line, int column) {
+            var entry = edits.floorEntry(offset);
+            if (entry == null) {
+                return new Position(line, column);
+            }
+            var edit = entry.getValue();
+            if (offset < edit.end()) {
+                return new Position(edit.call().line(), edit.call().column());
+            }
+            int original = edit.originalEnd() + (offset - edit.end());
+            var start = lines.floorEntry(original);
+            return new Position(start.getValue(), original - start.getKey() + 1);
+        }
+
+        List<Token> scan(String source) {
+            var tokens = new EsqlFlowTokens(source).scan();
+            if (!edits.isEmpty()) {
+                tokens.replaceAll(token -> {
+                    var p = position(token.start(), token.line(), token.column());
+                    return new Token(token.text(), token.start(), token.end(), p.line(), p.column());
+                });
+            }
+            return tokens;
+        }
+    }
+
     public static String expand(String source, boolean draft) {
+        return expandMapped(source, draft).text();
+    }
+
+    public static Expanded expandMapped(String source, boolean draft) {
         try {
             var expansion = new EsqlRoutineExpansion(source);
             var routines = expansion.index.routines();
             if (routines.size() < 2) {
-                return source;
+                return new Expanded(source);
             }
             var entries = routines.stream().filter(Routine::isMain).toList();
-            return entries.size() == 1 ? expansion.expandMain(entries.getFirst(), draft) : source;
+            return entries.size() == 1 ? expansion.expandMain(entries.getFirst(), draft) : new Expanded(source);
         } catch (EsqlFlowTokens.Failure failure) {
             if (draft) {
-                return source;
+                return new Expanded(source);
             }
             throw failure;
         }
@@ -62,7 +125,8 @@ public final class EsqlRoutineExpansion {
         return new String(text);
     }
 
-    private String expandMain(Routine main, boolean draft) {
+    private Expanded expandMain(Routine main, boolean draft) {
+        var edits = new TreeMap<Integer, Edit>();
         var result = new StringBuilder();
         int copied = 0;
         var scope = new Scope(main);
@@ -91,13 +155,16 @@ public final class EsqlRoutineExpansion {
                 }
                 String replacement = invoke(routine, args, scope, procedure);
                 int start = tokens.get(i).start();
-                result.append(source, copied, start).append(replacement);
+                result.append(source, copied, start);
+                int offset = result.length();
+                result.append(replacement);
                 int originalLines = tokens.get(end - 1).line() - tokens.get(i).line();
                 long extraLines = originalLines + 1 - replacement.lines().count();
                 if (extraLines > 0) {
                     result.append("\n".repeat(Math.toIntExact(extraLines)));
                 }
                 copied = tokens.get(end - 1).end();
+                edits.put(offset, new Edit(result.length(), copied, tokens.get(i)));
                 i = end - 1;
             } catch (Unsupported ignored) {
                 i = name;
@@ -108,7 +175,8 @@ public final class EsqlRoutineExpansion {
                 i = name;
             }
         }
-        return copied == 0 ? source : result.append(source, copied, source.length()).toString();
+        return copied == 0 ? new Expanded(source)
+                : new Expanded(source, result.append(source, copied, source.length()).toString(), edits);
     }
 
     private Routine resolve(Call call, int module) {

@@ -34,12 +34,16 @@ public final class EsqlLoopParser {
     private int index;
     private int sequence;
 
-    private EsqlLoopParser(String source) {
-        tokens = new EsqlFlowTokens(source).scan();
+    private EsqlLoopParser(String source, EsqlRoutineExpansion.Expanded expanded) {
+        tokens = expanded.scan(source);
     }
 
     public static Program parse(String source) {
-        return new EsqlLoopParser(Objects.requireNonNull(source, "source")).program();
+        return parse(Objects.requireNonNull(source, "source"), new EsqlRoutineExpansion.Expanded(source));
+    }
+
+    static Program parse(String source, EsqlRoutineExpansion.Expanded expanded) {
+        return new EsqlLoopParser(source, expanded).program();
     }
 
     private Program program() {
@@ -185,9 +189,14 @@ public final class EsqlLoopParser {
             return new AssignCharacter(position, local.symbol(), value(0));
         }
         var target = output();
-        accept("VALUE");
+        boolean valueOnly = accept("VALUE");
         expect("=");
-        return new Assign(position, target, value(0));
+        var start = current();
+        var expression = value(0);
+        if (valueOnly && expression instanceof NullValue) {
+            throw start.error("SET VALUE = NULL does not remove the XML element");
+        }
+        return new Assign(position, target, expression);
     }
 
     private boolean environmentReference() {

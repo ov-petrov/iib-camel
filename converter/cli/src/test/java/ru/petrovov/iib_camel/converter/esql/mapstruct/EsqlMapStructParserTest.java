@@ -72,6 +72,14 @@ class EsqlMapStructParserTest {
     }
 
     @Test
+    void parsesPlainNullAssignmentAsAFieldOperation() {
+        var program = EsqlMapStructParser.parse(module("SET OutputRoot.XMLNSC.out.Value = NULL;\n"));
+        var assign = assertInstanceOf(Assign.class, program.statements().getFirst());
+        assertInstanceOf(NullValue.class, assign.value());
+        assertFalse(assign.valueOnly());
+    }
+
+    @Test
     void reportsUnsupportedPathAtOriginalPositionWithCrLf() {
         var error = assertThrows(IllegalArgumentException.class, () -> EsqlMapStructParser.parse(
                 module("SET OutputRoot.XMLNSC.out.Name[1] = 'x';\n").replace("\n", "\r\n")));
@@ -86,7 +94,7 @@ class EsqlMapStructParserTest {
             "SET OutputRoot.XMLNSC.undeclared:out.Value = 'x';",
             "SET OutputRoot.XMLNSC.out.Value = InputRoot.SOAP.Body.Request;",
             "SET OutputRoot.XMLNSC.out.Value = InputRoot.XMLNSC.*:Request;",
-            "SET OutputRoot.XMLNSC.out.Value = NULL;",
+            "SET OutputRoot.XMLNSC.out.Value VALUE = NULL;",
             "SET OutputRoot.XMLNSC.out.Value = FIELDVALUE(InputRoot.XMLNSC.in.Value);",
             "SET OutputRoot.XMLNSC.out.Value = 'unterminated;",
             "IF 'a' = 'a' THEN RETURN TRUE; END IF;",

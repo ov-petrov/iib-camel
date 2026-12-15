@@ -39,6 +39,15 @@ public final class EsqlXsdMapStructCompiler {
     public static EsqlLookupPlan generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
                                           QName targetRoot, String packageName, String mapperName, Path destination,
                                           PrintWriter diagnostics, boolean payloadMode, boolean iterative) throws Exception {
+        return generate(esql, sourceSchema, targetSchema, sourceRoot, targetRoot, packageName, mapperName, destination,
+                diagnostics, payloadMode ? new EsqlRoutineExpansion.Expanded(esql) : null, iterative);
+    }
+
+    public static EsqlLookupPlan generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
+                                          QName targetRoot, String packageName, String mapperName, Path destination,
+                                          PrintWriter diagnostics, EsqlRoutineExpansion.Expanded expanded,
+                                          boolean iterative) throws Exception {
+        boolean payloadMode = expanded != null;
         if (!SourceVersion.isName(packageName) || !SourceVersion.isIdentifier(mapperName)
                 || SourceVersion.isKeyword(mapperName) || RESTRICTED_IDENTIFIERS.contains(mapperName)) {
             throw new IllegalArgumentException("Invalid package or mapper name");
@@ -46,8 +55,9 @@ public final class EsqlXsdMapStructCompiler {
         if (iterative && !payloadMode) {
             throw new IllegalArgumentException("List and loop mapping requires --split-flow");
         }
-        var program = iterative ? null : EsqlMapStructParser.parse(esql, payloadMode);
-        var loopProgram = iterative ? EsqlLoopParser.parse(esql) : null;
+        var program = iterative ? null : payloadMode ? EsqlMapStructParser.parsePayload(esql, expanded)
+                : EsqlMapStructParser.parse(esql);
+        var loopProgram = iterative ? EsqlLoopParser.parse(esql, expanded) : null;
         var lookups = iterative ? new EsqlLookupPlan(packageName + "." + mapperName + "LookupRepository", List.of())
                 : EsqlLookupPlan.build(program, packageName, mapperName);
         var target = destination.toAbsolutePath().normalize();
@@ -379,6 +389,9 @@ public final class EsqlXsdMapStructCompiler {
 
         private void checkScalar(Assign assign, Set<List<QName>> assigned, Set<EsqlMapping.Path> knownInputValues) {
             var path = resolve(assign.target(), assign.position());
+            if (assign.value() instanceof NullValue && !EsqlFieldMappings.requiredParents(outputs.get(assign.target()))) {
+                throw error(assign.position(), "Cannot preserve optional XML parents when removing a field");
+            }
             boolean present = read(assign.value(), assign.position(), knownInputValues, assigned);
             writes.put(path, assign.position());
             if (present) {

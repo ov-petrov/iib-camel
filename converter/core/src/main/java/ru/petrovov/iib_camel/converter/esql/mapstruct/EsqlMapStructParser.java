@@ -23,10 +23,15 @@ public final class EsqlMapStructParser {
 
     public static Program parse(String source, boolean payloadMode) {
         Objects.requireNonNull(source, "source");
-        if (!payloadMode) {
-            source = EsqlRoutineExpansion.mainOnly(EsqlRoutineExpansion.expand(source, false));
+        if (payloadMode) {
+            return new Parser(source, true).parse();
         }
-        return new Parser(source, payloadMode).parse();
+        var expanded = EsqlRoutineExpansion.expandMapped(source, false);
+        return new Parser(EsqlRoutineExpansion.mainOnly(expanded.text()), false, expanded).parse();
+    }
+
+    static Program parsePayload(String source, EsqlRoutineExpansion.Expanded expanded) {
+        return new Parser(source, true, expanded).parse();
     }
 
     static List<Statement> draftStatements(String source, Map<String, Path> aliases, Map<String, String> namespaces) {
@@ -93,7 +98,11 @@ public final class EsqlMapStructParser {
         private Token current;
 
         Parser(String source, boolean payloadMode) {
-            lexer = new Lexer(source);
+            this(source, payloadMode, new EsqlRoutineExpansion.Expanded(source));
+        }
+
+        Parser(String source, boolean payloadMode, EsqlRoutineExpansion.Expanded expanded) {
+            lexer = new Lexer(source, expanded);
             this.payloadMode = payloadMode;
             current = lexer.next();
         }
@@ -276,7 +285,7 @@ public final class EsqlMapStructParser {
             }
             boolean valueOnly = accept("VALUE");
             expect(Kind.EQUAL, "'='");
-            Value value = value();
+            Value value = valueOnly ? value() : nullableValue();
             expect(Kind.SEMICOLON, "';'");
             return new Assign(position, target, value, valueOnly);
         }
@@ -714,8 +723,11 @@ public final class EsqlMapStructParser {
         private int line = 1;
         private int column = 1;
 
-        Lexer(String source) {
+        private final EsqlRoutineExpansion.Expanded expanded;
+
+        Lexer(String source, EsqlRoutineExpansion.Expanded expanded) {
             this.source = source;
+            this.expanded = expanded;
             if (startsWith("\uFEFF")) {
                 index++;
             }
@@ -819,7 +831,7 @@ public final class EsqlMapStructParser {
         }
 
         private Position position() {
-            return new Position(line, column);
+            return expanded.position(index, line, column);
         }
 
         private boolean startsWith(String text) {

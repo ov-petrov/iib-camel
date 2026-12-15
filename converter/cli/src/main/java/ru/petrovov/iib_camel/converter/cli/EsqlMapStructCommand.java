@@ -84,7 +84,7 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
                 if (splitFlow) {
                     return generateSplitFlow(esql);
                 }
-                generateFromSchemas(esql, output, false, false);
+                generateFromSchemas(esql, output, null, false);
                 command.getOut().println(output);
             }
             return 0;
@@ -94,11 +94,12 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
         }
     }
 
-    private EsqlLookupPlan generateFromSchemas(String esql, Path destination, boolean payloadMode, boolean iterative)
-            throws Exception {
+    private EsqlLookupPlan generateFromSchemas(String esql, Path destination, EsqlRoutineExpansion.Expanded expanded,
+                                               boolean iterative) throws Exception {
         return EsqlXsdMapStructCompiler.generate(esql, sourceXsd, targetXsd, root(sourceRoot), root(targetRoot),
                 packageName == null ? "esql.generated" : packageName,
-                mapperName == null ? "EsqlMapper" : mapperName, destination, spec.commandLine().getErr(), payloadMode, iterative);
+                mapperName == null ? "EsqlMapper" : mapperName, destination, spec.commandLine().getErr(),
+                expanded, iterative);
     }
 
     private int generateSplitFlow(String esql) throws Exception {
@@ -106,9 +107,9 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
         if (target.getParent() == null || Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("Output directory must not already exist: " + output);
         }
-        String expanded = EsqlRoutineExpansion.expand(esql, true);
-        var standard = EsqlFlowProjection.review(expanded);
-        boolean iterative = EsqlIterationProfile.applies(standard.payload() == null ? expanded : standard.payload());
+        var expanded = EsqlRoutineExpansion.expandMapped(esql, true);
+        var standard = EsqlFlowProjection.review(expanded, false);
+        boolean iterative = EsqlIterationProfile.applies(standard.payload() == null ? expanded.text() : standard.payload());
         var projection = iterative ? EsqlFlowProjection.review(expanded, true) : standard;
         var parent = Files.createDirectories(target.getParent());
         var staging = Files.createTempDirectory(parent, ".esql-split-");
@@ -122,7 +123,7 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
             } else {
                 try {
                     boolean collectionMapping = iterative && EsqlIterationProfile.applies(projection.payload());
-                    lookups = generateFromSchemas(projection.payload(), bundle, true, collectionMapping);
+                    lookups = generateFromSchemas(projection.payload(), bundle, expanded, collectionMapping);
                 } catch (IllegalArgumentException | IOException e) {
                     failure = e.getMessage() == null ? "Ошибка анализа XML-маппинга" : e.getMessage();
                     compilerFailure = failure;

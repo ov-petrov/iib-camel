@@ -1215,10 +1215,84 @@ class EsqlXsdMapStructEndToEndTest {
                         "<Card><Info><ArtPiece><DisplayInfo><FrameCode/></DisplayInfo></ArtPiece></Info></Card>"),
                 example("<Poster><Info/></Poster>", "<Card/>"));
         var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        for (String property : List.of("displayName", "frameCode")) {
+            String path = "info.artPiece.displayInfo." + property;
+            assertTrue(java.contains("@Mapping(target = \"" + path + "\", source = \"" + path + "\""), java);
+        }
         int captionLine = withRouting ? 18 : 9;
         assertTrue(java.contains("// TODO ESQL " + captionLine + ":3 [SET]"), java);
         var report = Files.readString(generation.output().resolve("draft-report.md"));
         assertTrue(report.contains("Перенесено присваиваний XML: **2**"), report);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "--split-flow", "--draft-mapper"})
+    void removesAnAlreadyMappedXmlFieldOnPlainSetNull(String mode) throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  SET OutputRoot.XMLNSC.Out.Label = InputRoot.XMLNSC.In.Label;
+                  SET OutputRoot.XMLNSC.Out.Keep = InputRoot.XMLNSC.In.Label;
+                  SET OutputRoot.XMLNSC.Out.Label = NULL;
+                  RETURN TRUE;
+                END; END MODULE;
+                """, simpleDraftSchema("In", "Label"), simpleDraftSchema("Out", "Label", "Keep"));
+
+        var result = mode.isEmpty() ? generate(generation) : generate(generation, mode);
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var expected = example("<In><Label>seed</Label></In>", "<Out><Keep>seed</Keep></Out>");
+        if (mode.equals("--draft-mapper")) {
+            assertDraftXml(generation, new QName("In"), new QName("Out"), expected);
+        } else {
+            assertGeneratedMapping(generation, false, List.of(expected));
+        }
+    }
+
+    @Test
+    void draftDeletesNestedLeafWithoutDeletingOrCreatingItsParent() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  SET OutputRoot.XMLNSC.Out.Group.Leaf = InputRoot.XMLNSC.In.Label;
+                  SET OutputRoot.XMLNSC.Out.Group.Leaf = NULL;
+                  RETURN TRUE;
+                END; END MODULE;
+                """, simpleDraftSchema("In", "Label"), """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="Out"><xs:complexType><xs:sequence>
+                    <xs:element name="Group" minOccurs="0"><xs:complexType><xs:sequence>
+                      <xs:element name="Leaf" type="xs:string" minOccurs="0"/>
+                    </xs:sequence></xs:complexType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """);
+
+        var result = generate(generation, "--draft-mapper");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertDraftXml(generation, new QName("In"), new QName("Out"),
+                example("<In><Label>seed</Label></In>", "<Out><Group/></Out>"),
+                example("<In/>", "<Out/>"));
+    }
+
+    @Test
+    void draftReportsOriginalColumnsForManualStatementsAfterAnExpandedCall() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE src REFERENCE TO InputRoot.XMLNSC.In;
+                  DECLARE dst REFERENCE TO OutputRoot.XMLNSC.Out;
+                  CALL Fill(src, dst); SET dst.Label = Unsupported(src.Label);
+                  RETURN TRUE;
+                END;
+                CREATE PROCEDURE Fill(IN sample REFERENCE, INOUT result REFERENCE) BEGIN
+                  SET result.Label = COALESCE(sample.Label, 'a long fallback');
+                END;
+                END MODULE;
+                """, simpleDraftSchema("In", "Label"), simpleDraftSchema("Out", "Label"));
+
+        var result = generate(generation, "--draft-mapper");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertDraftXml(generation, new QName("In"), new QName("Out"),
+                example("<In/>", "<Out><Label>a long fallback</Label></Out>"));
+        var report = Files.readString(generation.output().resolve("draft-report.md"));
+        assertTrue(report.contains("4:24 · SET · `todo1`"), report);
     }
 
     @Test
