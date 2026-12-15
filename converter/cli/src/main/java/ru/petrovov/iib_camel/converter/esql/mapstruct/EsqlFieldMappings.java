@@ -118,9 +118,6 @@ final class EsqlFieldMappings {
 
     private boolean appendNested(StringBuilder out, List<Field> fields, Map<Field, List<Statement>> rules,
                                  boolean updating) {
-        if (fields.size() < 2) {
-            return false;
-        }
         var targetParent = fields.getFirst().steps().getFirst();
         Step sourceParent = null;
         var relativeSources = new LinkedHashMap<Path, Field>();

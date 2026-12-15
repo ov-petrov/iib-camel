@@ -1216,9 +1216,10 @@ class EsqlXsdMapStructEndToEndTest {
                 example("<Poster><Info/></Poster>", "<Card/>"));
         var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
         for (String property : List.of("displayName", "frameCode")) {
-            String path = "info.artPiece.displayInfo." + property;
-            assertTrue(java.contains("@Mapping(target = \"" + path + "\", source = \"" + path + "\""), java);
+            assertTrue(java.contains("@Mapping(target = \"" + property + "\", source = \"" + property + "\""), java);
         }
+        assertTrue(java.contains("@Named(\"mapDisplayInfo\""), java);
+        assertFalse(java.contains("@Mapping(target = \"info.artPiece.displayInfo."), java);
         int captionLine = withRouting ? 18 : 9;
         assertTrue(java.contains("// TODO ESQL " + captionLine + ":3 [SET]"), java);
         var report = Files.readString(generation.output().resolve("draft-report.md"));
@@ -1615,7 +1616,7 @@ class EsqlXsdMapStructEndToEndTest {
         return new JAXBElement<>(name, type, type.cast(value));
     }
 
-    private URLClassLoader compile(Path root) throws Exception {
+    URLClassLoader compile(Path root, Class<?>... testDependencies) throws Exception {
         List<Path> sources;
         try (var files = Files.walk(root)) {
             sources = files.filter(path -> path.toString().endsWith(".java")).sorted().toList();
@@ -1626,7 +1627,11 @@ class EsqlXsdMapStructEndToEndTest {
         var compiler = ToolProvider.getSystemJavaCompiler();
         assertNotNull(compiler, "These generated-source tests require a JDK, not a JRE");
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
-        var classpath = String.join(File.pathSeparator, classpathEntry(JAXBContext.class), classpathEntry(Mapper.class));
+        var entries = new ArrayList<>(List.of(classpathEntry(JAXBContext.class), classpathEntry(Mapper.class)));
+        for (var dependency : testDependencies) {
+            entries.add(classpathEntry(dependency));
+        }
+        var classpath = String.join(File.pathSeparator, entries);
         try (var files = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
             var task = compiler.getTask(null, files, diagnostics,
                     List.of("--release", "21", "-classpath", classpath, "-d", directory.toString(),

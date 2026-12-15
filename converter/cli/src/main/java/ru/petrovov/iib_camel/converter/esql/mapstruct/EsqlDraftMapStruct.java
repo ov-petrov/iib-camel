@@ -8,6 +8,7 @@ import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.Model;
 
 import javax.lang.model.SourceVersion;
 import javax.xml.namespace.QName;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -47,7 +48,7 @@ public final class EsqlDraftMapStruct {
 
     public static Summary generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
                                    QName targetRoot, String packageName, String requestedMapper, Path destination,
-                                   PrintWriter diagnostics) throws Exception {
+                                   PrintWriter diagnostics, boolean emitTests, Path fixturesDirectory) throws Exception {
         if (!SourceVersion.isName(packageName, SourceVersion.RELEASE_21)
                 || !SourceVersion.isIdentifier(requestedMapper) || SourceVersion.isKeyword(requestedMapper)) {
             throw new IllegalArgumentException("Invalid package or mapper name");
@@ -85,11 +86,84 @@ public final class EsqlDraftMapStruct {
                     outputType=%s
                     mapper=%s.%s
                     """.formatted(sourceDto.javaType(), targetDto.javaType(), packageName, mapper));
+            if (emitTests) {
+                generator.writeTests(bundle, regions, fixturesDirectory);
+            }
             Files.move(bundle, deliver);
             return summary;
         } finally {
             EsqlXsdMapStructCompiler.deleteTree(staging);
         }
+    }
+
+    private void writeTests(Path bundle, List<Region> regions, Path fixturesDirectory) throws IOException {
+        var plans = new LinkedHashMap<String, EsqlMapperTestOracle.Plan>();
+        var phases = phases(regions);
+        for (int i = 0; i < phases.size(); i++) {
+            plans.put(i == 0 ? "mapDraft" : "mapDraftPhase" + (i + 1),
+                    EsqlMapperTestOracle.plan(phases.get(i), this::field));
+        }
+        var fixtures = readFixtures(fixturesDirectory);
+        EsqlMapperTestGenerator.write(bundle, packageName, mapper, input, output, plans, fixtures);
+        var tests = Files.createDirectories(bundle.resolve("tests"));
+        try (var template = EsqlDraftMapStruct.class.getResourceAsStream("/esql-mapstruct-test-pom.xml")) {
+            if (template == null) {
+                throw new IOException("Missing Maven template for generated mapper tests");
+            }
+            Files.copy(template, tests.resolve("pom.xml"));
+        }
+        var coverage = new StringBuilder("""
+                # Покрытие сгенерированных тестов
+
+                Тесты запускают скомпилированный MapStruct-маппер. Автоматические ожидаемые значения
+                вычислены из поддерживаемого подмножества ESQL, а не из Java-маппера. Операции TODO,
+                непроверенные поля и полное соответствие IIB или XSD эти тесты не подтверждают.
+                Пользовательские XML-сценарии сравнивают полное дерево для входного метода `mapDraft`.
+
+                """);
+        coverage.append("Сценариев с заданным ожидаемым XML: **").append(fixtures.size()).append("**.\n");
+        for (var item : plans.entrySet()) {
+            var plan = item.getValue();
+            var checked = new HashSet<Field>();
+            plan.samples().forEach(sample -> checked.addAll(sample.expected().keySet()));
+            coverage.append("\n## `").append(item.getKey()).append("`\n\n")
+                    .append("Автоматических сценариев: **").append(plan.samples().size()).append("**. ")
+                    .append("Проверенных скалярных полей: **").append(checked.size()).append(" из ")
+                    .append(output.fields().size()).append(" распознанных по XSD**.\n");
+            if (plan.samples().isEmpty() && (fixtures.isEmpty() || !item.getKey().equals("mapDraft"))) {
+                coverage.append("Для этой фазы нет исполняемого теста.\n");
+            }
+            for (var exclusion : plan.exclusions()) {
+                coverage.append("- ").append(exclusion).append('\n');
+            }
+        }
+        Files.writeString(tests.resolve("test-coverage.md"), coverage);
+    }
+
+    private static List<EsqlMapperTestGenerator.Fixture> readFixtures(Path directory) throws IOException {
+        if (directory == null) {
+            return List.of();
+        }
+        var fixtures = new ArrayList<EsqlMapperTestGenerator.Fixture>();
+        try (var entries = Files.list(directory)) {
+            var scenarios = entries.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                    .sorted().limit(51).toList();
+            if (scenarios.isEmpty() || scenarios.size() > 50) {
+                throw new IllegalArgumentException("--test-fixtures requires between 1 and 50 scenario directories");
+            }
+            for (var scenario : scenarios) {
+                fixtures.add(new EsqlMapperTestGenerator.Fixture(scenario.getFileName().toString(),
+                        readFixture(scenario.resolve("input.xml")), readFixture(scenario.resolve("expected.xml"))));
+            }
+        }
+        return List.copyOf(fixtures);
+    }
+
+    private static String readFixture(Path path) throws IOException {
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 1_048_576) {
+            throw new IllegalArgumentException("Expected a regular XML fixture of at most 1 MiB: " + path);
+        }
+        return Files.readString(path);
     }
 
     private List<Region> bind(List<Region> regions) {
