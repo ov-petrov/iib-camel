@@ -7,7 +7,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -25,7 +27,10 @@ import com.sonar.sslr.api.RecognitionException;
 
 public final class ExxetaProbe {
 
-    private record Finding(String kind, SyntaxToken token, int endLine) {
+    record Finding(String kind, int line, int column, int endLine) {
+    }
+
+    record Inspection(int status, String description, List<Finding> findings) {
     }
 
     private ExxetaProbe() {
@@ -36,35 +41,48 @@ public final class ExxetaProbe {
     }
 
     static int run(String[] args, PrintStream out, PrintStream err) {
+        if (args.length > 0 && "--trial".equals(args[0])) {
+            return ExxetaTrial.run(Arrays.copyOfRange(args, 1, args.length), out, err);
+        }
         if (args.length == 0) {
             err.println("Usage: java -jar exxeta-frontend-pilot-jar-with-dependencies.jar INPUT.esql [...]");
+            err.println("       ... --trial --converter JAR --input ESQL --source-xsd XSD --target-xsd XSD --output DIR");
             return 2;
         }
         int status = 0;
         for (String arg : args) {
             Path input = Path.of(arg);
             out.printf("FILE %s%n", input.getFileName());
-            try {
-                String source = Files.readString(input, StandardCharsets.UTF_8);
-                if (source.startsWith("\uFEFF")) {
-                    source = source.substring(1);
-                }
-                report(new EsqlParser().parse(source), out);
-            } catch (RecognitionException e) {
-                out.printf("PARSE_ERROR line=%d; no partial tree returned%n", e.getLine());
-                status = Math.max(status, 1);
-            } catch (IOException e) {
-                out.println("INPUT_ERROR; check UTF-8 encoding and file access");
-                status = Math.max(status, 2);
-            } catch (RuntimeException e) {
-                out.printf("PROBE_ERROR %s%n", e.getClass().getSimpleName());
-                status = Math.max(status, 2);
+            var inspection = inspect(input);
+            out.println(inspection.description());
+            for (var finding : inspection.findings()) {
+                out.printf("%d:%d %s%s%n", finding.line(), finding.column(), finding.kind(),
+                        finding.endLine() > finding.line() ? " endLine=" + finding.endLine() : "");
             }
+            status = Math.max(status, inspection.status());
         }
         return status;
     }
 
-    private static void report(Tree root, PrintStream out) {
+    static Inspection inspect(Path input) {
+        try {
+            String source = Files.readString(input, StandardCharsets.UTF_8);
+            if (source.startsWith("\uFEFF")) {
+                source = source.substring(1);
+            }
+            var findings = collect(new EsqlParser().parse(source));
+            return new Inspection(0, "PARSED; " + findings.size() + " selected syntax nodes", findings);
+        } catch (RecognitionException e) {
+            return new Inspection(1, "PARSE_ERROR line=" + e.getLine() + "; no partial tree returned",
+                    List.of());
+        } catch (IOException e) {
+            return new Inspection(2, "INPUT_ERROR; check UTF-8 encoding and file access", List.of());
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            return new Inspection(2, "PROBE_ERROR " + e.getClass().getSimpleName(), List.of());
+        }
+    }
+
+    private static List<Finding> collect(Tree root) {
         var stack = new ArrayDeque<Tree>();
         var findings = new ArrayList<Finding>();
         stack.push(root);
@@ -77,7 +95,8 @@ public final class ExxetaProbe {
             if (feature != null) {
                 var start = node.firstToken();
                 var end = node.lastToken();
-                findings.add(new Finding(feature, start, end == null ? start.line() : end.endLine()));
+                findings.add(new Finding(feature, start.line(), start.column() + 1,
+                        end == null ? start.line() : end.endLine()));
             }
             var children = node.childrenStream().filter(Objects::nonNull).toList();
             for (int i = children.size() - 1; i >= 0; i--) {
@@ -85,13 +104,8 @@ public final class ExxetaProbe {
             }
         }
 
-        findings.sort(Comparator.comparingInt((Finding finding) -> finding.token().line())
-                .thenComparingInt(finding -> finding.token().column()));
-        out.printf("PARSED; %d selected syntax nodes%n", findings.size());
-        for (var finding : findings) {
-            out.printf("%d:%d %s%s%n", finding.token().line(), finding.token().column() + 1, finding.kind(),
-                    finding.endLine() > finding.token().line() ? " endLine=" + finding.endLine() : "");
-        }
+        findings.sort(Comparator.comparingInt(Finding::line).thenComparingInt(Finding::column));
+        return List.copyOf(findings);
     }
 
     private static String feature(Tree node) {
