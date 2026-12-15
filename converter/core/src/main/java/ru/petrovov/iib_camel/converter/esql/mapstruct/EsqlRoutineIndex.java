@@ -176,9 +176,20 @@ final class EsqlRoutineIndex {
         }
     }
 
+    int statementEnd(int start, Routine routine, int limit) {
+        return statement(start, routine.start(), limit);
+    }
+
     private int statement(int start, int routine) {
+        return statement(start, routine, tokens.size() - 1);
+    }
+
+    private int statement(int start, int routine, int limit) {
         var blocks = new ArrayDeque<String>();
         for (int i = start; ; i++) {
+            if (i >= limit && !at(i, "")) {
+                throw token(i).error("unverified statement boundary");
+            }
             checkBoundary(i, routine);
             if (at(i, ";") && blocks.isEmpty()) {
                 return i + 1;

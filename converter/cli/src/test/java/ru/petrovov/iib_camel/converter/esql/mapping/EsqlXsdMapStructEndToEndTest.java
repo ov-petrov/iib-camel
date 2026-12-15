@@ -1048,6 +1048,117 @@ class EsqlXsdMapStructEndToEndTest {
         assertFalse(report.contains("## Интерфейс справочников"), report);
     }
 
+    @Test
+    void generatesOptInDraftWithBoundAssignmentsAndTypedManualHooks() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE item REFERENCE TO InputRoot.XMLNSC.In;
+                  CALL Prepare();
+                  SET OutputRoot.XMLNSC.Out.Copied = item.Label;
+                  IF item.Label = 'match' THEN
+                    SET OutputRoot.XMLNSC.Out.Kind = 'primary';
+                  ELSE
+                    SET OutputRoot.XMLNSC.Out.Kind = 'standard';
+                  END IF;
+                  SET OutputRoot.XMLNSC.Out.Manual = Calculate(item.Label);
+                  SET OutputRoot.XMLNSC.Out.UnknownPath = 'fixture-literal';
+                  RETURN TRUE;
+                END; END MODULE;
+                """, simpleDraftSchema("In", "Label"), simpleDraftSchema("Out", "Copied", "Kind", "Manual"));
+
+        var strict = generate(generation, "--split-flow");
+        assertEquals(2, strict.exitCode(), strict.diagnostics());
+        assertFalse(Files.exists(generation.output().resolve("esql/generated/EsqlMapper.java")));
+        try (var files = Files.list(generation.output())) {
+            for (var file : files.toList()) {
+                Files.delete(file);
+            }
+        }
+        Files.delete(generation.output());
+
+        var draft = generate(generation, "--draft-mapper");
+        assertEquals(0, draft.exitCode(), draft.diagnostics());
+        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        assertTrue(java.contains("// TODO ESQL 3:3 [CALL]"), java);
+        assertTrue(java.contains("// TODO ESQL 10:3 [SET]"), java);
+        assertTrue(java.contains("// TODO ESQL 11:3 [SET]"), java);
+        assertTrue(java.contains("protected esql.generated.target.Out todo1("), java);
+        assertTrue(java.contains("return null;"), java);
+        assertFalse(java.contains("fixture-literal"), java);
+        assertFalse(java.contains("Calculate("), java);
+        verifyDraft(generation, "match", "match", "primary");
+        verifyDraft(generation, "", "", "standard");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "IF InputRoot.XMLNSC.In.Label = 'branch' THEN SET OutputRoot.XMLNSC.Out.Kind = 'hidden'; RETURN TRUE; END IF;",
+            "PROPAGATE TO TERMINAL 'side' DELETE NONE;"
+    })
+    void draftDoesNotFlattenAnExitOrASecondDocument(String boundary) throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  SET OutputRoot.XMLNSC.Out.Copied = InputRoot.XMLNSC.In.Label;
+                  %s
+                  SET OutputRoot.XMLNSC.Out.Kind = 'later';
+                  RETURN TRUE;
+                END; END MODULE;
+                """.formatted(boundary), simpleDraftSchema("In", "Label"), simpleDraftSchema("Out", "Copied", "Kind"));
+        var result = generate(generation, "--draft-mapper");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        assertFalse(java.contains("\"later\""), java);
+        assertFalse(java.contains("\"hidden\""), java);
+        assertTrue(java.contains("// TODO ESQL 4:3-5 [After control boundary]"), java);
+        verifyDraft(generation, "keep", "keep", null);
+    }
+
+    @Test
+    void draftKeepsStringNeighborsWhenAnXsdFieldIsOutsideTheScalarProfile() throws Exception {
+        var target = simpleDraftSchema("Out", "Copied", "Kind").replace("</xs:sequence>",
+                "<xs:element name=\"Count\" type=\"xs:int\"/></xs:sequence>");
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  SET OutputRoot.XMLNSC.Out.Copied = InputRoot.XMLNSC.In.Label;
+                  SET OutputRoot.XMLNSC.Out.Count = '1';
+                  RETURN TRUE;
+                END; END MODULE;
+                """, simpleDraftSchema("In", "Label"), target);
+        var draft = generate(generation, "--draft-mapper");
+        assertEquals(0, draft.exitCode(), draft.diagnostics());
+        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        assertTrue(java.contains("// TODO ESQL 3:3 [SET]"), java);
+        assertFalse(java.contains("setCount("), java);
+        verifyDraft(generation, "keep", "keep", null);
+    }
+
+    private static String simpleDraftSchema(String root, String... fields) {
+        return """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="%s"><xs:complexType><xs:sequence>
+                %s
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """.formatted(root, java.util.Arrays.stream(fields)
+                .map(field -> "    <xs:element name=\"" + field + "\" type=\"xs:string\" minOccurs=\"0\"/>")
+                .collect(java.util.stream.Collectors.joining("\n")));
+    }
+
+    private void verifyDraft(Generation generation, String label, String copied, String kind) throws Exception {
+        try (var loader = compile(generation.output())) {
+            var inputType = loader.loadClass("esql.generated.source.In");
+            var outputType = loader.loadClass("esql.generated.target.Out");
+            var type = loader.loadClass("esql.generated.EsqlMapperDraftImpl");
+            var mapper = type.getConstructor().newInstance();
+            var input = inputType.getConstructor().newInstance();
+            inputType.getMethod("setLabel", String.class).invoke(input, label);
+            Object result = type.getMethod("mapDraft", inputType).invoke(mapper, input);
+            assertEquals(copied, outputType.getMethod("getCopied").invoke(result));
+            assertEquals(kind, outputType.getMethod("getKind").invoke(result));
+            assertFalse(java.util.Arrays.stream(type.getMethods()).anyMatch(method -> method.getName().equals("map")));
+        }
+    }
+
     private static Example example(String input, String expected) throws Exception {
         return new Example(parseXml(input), parseXml(expected), Map.of());
     }
@@ -1190,7 +1301,7 @@ class EsqlXsdMapStructEndToEndTest {
         }
         assertFalse(sources.isEmpty(), "CLI did not emit Java sources");
 
-        var directory = Files.createDirectory(temporary.resolve("classes"));
+        var directory = Files.createTempDirectory(temporary, "classes");
         var compiler = ToolProvider.getSystemJavaCompiler();
         assertNotNull(compiler, "These generated-source tests require a JDK, not a JRE");
         var diagnostics = new DiagnosticCollector<JavaFileObject>();

@@ -13,6 +13,7 @@ import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Spec;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlDraftMapStruct;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowProjection;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlIterationProfile;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLookupPlan;
@@ -54,6 +55,9 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
     @Option(names = "--split-flow", description = "Отделить XML-маппинг от поведения Compute и записать flow-report.md.")
     boolean splitFlow;
 
+    @Option(names = "--draft-mapper", description = "Создать неполный XML-маппер с TODO вместо непреобразованных участков.")
+    boolean draftMapper;
+
     @Spec
     CommandSpec spec;
 
@@ -64,13 +68,21 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
             var esql = Files.readString(input);
             if (bindingsFile != null) {
                 if (sourceXsd != null || targetXsd != null || sourceRoot != null
-                        || targetRoot != null || packageName != null || mapperName != null || splitFlow) {
+                        || targetRoot != null || packageName != null || mapperName != null || splitFlow || draftMapper) {
                     throw new IllegalArgumentException("--bindings cannot be used with XSD mode options");
                 }
                 command.getOut().println(generateFromBindings(esql));
             } else {
                 if (sourceXsd == null || targetXsd == null) {
                     throw new IllegalArgumentException("Specify --bindings or both --source-xsd and --target-xsd");
+                }
+                if (draftMapper) {
+                    var summary = EsqlDraftMapStruct.generate(esql, sourceXsd, targetXsd, root(sourceRoot),
+                            root(targetRoot), packageName == null ? "esql.generated" : packageName,
+                            mapperName == null ? "EsqlMapper" : mapperName, output, command.getErr());
+                    command.getOut().println("Черновик XML-маппера: %d перенесённых участков, %d TODO · %s"
+                            .formatted(summary.automaticRegions(), summary.todos(), output));
+                    return 0;
                 }
                 if (splitFlow) {
                     return generateSplitFlow(esql);

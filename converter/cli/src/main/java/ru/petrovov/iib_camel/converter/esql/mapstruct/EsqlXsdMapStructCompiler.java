@@ -165,7 +165,7 @@ public final class EsqlXsdMapStructCompiler {
         return result.toString();
     }
 
-    private static void copySources(Path directory, Path target) throws IOException {
+    static void copySources(Path directory, Path target) throws IOException {
         try (var files = Files.walk(directory)) {
             for (var file : files.filter(Files::isRegularFile).sorted().toList()) {
                 var destination = target.resolve(directory.relativize(file));
@@ -175,7 +175,7 @@ public final class EsqlXsdMapStructCompiler {
         }
     }
 
-    private static void deleteTree(Path directory) throws IOException {
+    static void deleteTree(Path directory) throws IOException {
         try (var files = Files.walk(directory)) {
             for (var file : files.sorted(Comparator.reverseOrder()).toList()) {
                 Files.delete(file);
