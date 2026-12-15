@@ -1,0 +1,12 @@
+<Result>
+    <Meta>
+        <Kind>featured</Kind>
+        <Key>A</Key>
+        <Label>Alpha</Label>
+        <Source>exhibit</Source>
+        <Caption>Short</Caption>
+    </Meta>
+    <Extra>
+        <Note>note</Note>
+    </Extra>
+</Result>

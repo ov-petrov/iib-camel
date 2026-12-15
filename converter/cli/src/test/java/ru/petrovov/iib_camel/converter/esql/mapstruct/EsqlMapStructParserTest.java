@@ -1,24 +1,13 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
-import java.util.List;
-
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.*;
 
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Segment;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
+import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 class EsqlMapStructParserTest {
 
@@ -60,7 +49,7 @@ class EsqlMapStructParserTest {
 
         Branch branch = assertInstanceOf(Branch.class, program.statements().get(1));
         assertEquals(new Position(10, 5), branch.position());
-        assertEquals(new Text("high"), branch.right());
+        assertEquals(new Text("high"), branch.condition().arguments().getLast());
         assertEquals(new Text("it's urgent"), assertInstanceOf(Assign.class, branch.whenTrue().getFirst()).value());
         assertEquals(new Text(""), assertInstanceOf(Assign.class, branch.whenFalse().getFirst()).value());
         assertEquals(new Text("yes"), assertInstanceOf(Assign.class, program.statements().get(2)).value());

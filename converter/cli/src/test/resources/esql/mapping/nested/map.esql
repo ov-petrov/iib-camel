@@ -1,0 +1,19 @@
+CREATE COMPUTE MODULE NestedMapping
+  CREATE FUNCTION Main() RETURNS BOOLEAN
+  BEGIN
+    DECLARE origin REFERENCE TO InputRoot.XMLNSC.Item;
+    DECLARE dest REFERENCE TO OutputRoot.XMLNSC.Result;
+
+    IF origin.Info.Code = 'A' THEN
+      SET dest.Meta.Kind = 'featured';
+    ELSE
+      SET dest.Meta.Kind = 'standard';
+    END IF;
+    SET dest.Meta.Key = origin.Info.Code;
+    SET dest.Meta.Label VALUE = origin.Info.Title;
+    SET dest.Meta.Source = 'exhibit';
+    SET dest.Meta.Caption = COALESCE(origin.Optional."Short-Text", origin.Info."Long-Text", '');
+    SET dest.Extra.Note = origin.Optional.Text;
+    RETURN TRUE;
+  END;
+END MODULE;

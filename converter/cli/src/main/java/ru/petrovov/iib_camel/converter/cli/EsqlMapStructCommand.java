@@ -1,5 +1,12 @@
 package ru.petrovov.iib_camel.converter.cli;
 
+import picocli.CommandLine.Command;
+import picocli.CommandLine.Model.CommandSpec;
+import picocli.CommandLine.Option;
+import picocli.CommandLine.Spec;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.*;
+
+import javax.xml.namespace.QName;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -7,19 +14,6 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.Callable;
-import javax.xml.namespace.QName;
-
-import picocli.CommandLine.Command;
-import picocli.CommandLine.Model.CommandSpec;
-import picocli.CommandLine.Option;
-import picocli.CommandLine.Spec;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlDraftMapStruct;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowProjection;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlIterationProfile;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLookupPlan;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapStructBindingFile;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapStructCompiler;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlXsdMapStructCompiler;
 
 @Command(name = "esql-mapstruct", mixinStandardHelpOptions = true,
         description = "Сгенерировать исходник MapStruct для поддерживаемого ESQL XML-маппинга.")
@@ -112,9 +106,10 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
         if (target.getParent() == null || Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("Output directory must not already exist: " + output);
         }
-        var standard = EsqlFlowProjection.review(esql);
-        boolean iterative = EsqlIterationProfile.applies(standard.payload() == null ? esql : standard.payload());
-        var projection = iterative ? EsqlFlowProjection.review(esql, true) : standard;
+        String expanded = EsqlRoutineExpansion.expand(esql, true);
+        var standard = EsqlFlowProjection.review(expanded);
+        boolean iterative = EsqlIterationProfile.applies(standard.payload() == null ? expanded : standard.payload());
+        var projection = iterative ? EsqlFlowProjection.review(expanded, true) : standard;
         var parent = Files.createDirectories(target.getParent());
         var staging = Files.createTempDirectory(parent, ".esql-split-");
         try {

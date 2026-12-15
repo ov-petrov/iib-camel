@@ -1,12 +1,8 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Objects;
-import java.util.Set;
-
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowTokens.Token;
+
+import java.util.*;
 
 public final class EsqlFlowProjection {
 
@@ -494,6 +490,8 @@ public final class EsqlFlowProjection {
             if (matches(start + 2, "CHARACTER") || matches(start + 2, "CHAR")) {
                 characterLocals.add(referenceName(start + 1));
                 retainLocal(start, guards);
+            } else if (!iterative && matches(start + 2, "ROW", ";")) {
+                retainLocal(start, guards);
             } else if (iterative && matches(start + 2, "INTEGER")) {
                 iterativeDeclarations++;
                 event("PAYLOAD", start, text(start, index), guards);
@@ -503,6 +501,16 @@ public final class EsqlFlowProjection {
         } else if (matches(start, "CALL")) {
             var call = routines.callAt(start + 1);
             var callee = call == null ? null : routines.resolve(call, module);
+            if (!iterative && call != null && EsqlRowProcedures.supports(tokens, callee)
+                && !callHasInto(call)) {
+                if (argumentCount(call) != EsqlRowProcedures.inputs(tokens, callee) + 1) {
+                    reject(start, "Incorrect procedure argument count", guards);
+                }
+                event("CALL", start, text(start, index), guards,
+                    "Результат ROW возвращает метод репозитория. Тело процедуры нужно реализовать отдельно.");
+                retainLocal(start, guards);
+                return;
+            }
             event("CALL", start, text(start, index), guards, callDetail(callee));
             if (call != null && callHasInto(call)) {
                 reject(start, "CALL ... INTO записывает результат; перенесите присваивание вручную.", guards);
@@ -553,6 +561,21 @@ public final class EsqlFlowProjection {
         }
     }
 
+    private int argumentCount(EsqlRoutineIndex.Call call) {
+        int depth = 1;
+        int count = 1;
+        for (int i = call.arguments() + 1; i < index; i++) {
+            if (matches(i, "(")) {
+                depth++;
+            } else if (matches(i, ")") && --depth == 0) {
+                return count;
+            } else if (depth == 1 && matches(i, ",")) {
+                count++;
+            }
+        }
+        return -1;
+    }
+
     private String manualCallDependency(EsqlRoutineIndex.Call call, EsqlRoutineIndex.Routine callee) {
         int depth = 1;
         int argument = call.arguments() + 1;
@@ -568,6 +591,9 @@ public final class EsqlFlowProjection {
                         return "CALL может изменить локальную переменную через OUT или INOUT. "
                                 + "Перенесите вызов явно, чтобы не потерять присваивание.";
                     }
+                }
+                if (callee != null && routines.mayWriteArgument(callee, ordinal)) {
+                    return "CALL с выходным параметром нельзя пропустить при переносе XML-маппинга.";
                 }
                 if (matches(i, ")")) {
                     break;

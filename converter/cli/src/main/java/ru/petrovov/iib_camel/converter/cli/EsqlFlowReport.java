@@ -1,16 +1,11 @@
 package ru.petrovov.iib_camel.converter.cli;
 
-import java.util.List;
-import java.util.regex.Pattern;
-
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowProjection.Event;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLookupPlan;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Variable;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.*;
+
+import java.util.List;
+import java.util.regex.Pattern;
 
 final class EsqlFlowReport {
 
@@ -128,8 +123,8 @@ final class EsqlFlowReport {
             case EnvironmentRead read -> read.path().alias() == null ? "Environment." + read.key()
                     : "поле по ссылке Environment: " + read.key();
             case Variable ignored -> "локальная переменная (см. исходное условие отбора ниже)";
-            case Coalesce coalesce -> "COALESCE(" + keySource(coalesce.primary()) + ", "
-                    + keySource(coalesce.fallback()) + ")";
+            case Coalesce coalesce -> "COALESCE(" + String.join(", ", coalesce.arguments().stream()
+                .map(EsqlFlowReport::keySource).toList()) + ")";
             default -> "см. исходное условие отбора ниже";
         };
     }

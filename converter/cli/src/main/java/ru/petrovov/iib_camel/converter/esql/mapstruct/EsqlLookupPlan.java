@@ -1,21 +1,9 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.*;
+
 import java.util.ArrayList;
 import java.util.List;
-
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.AssignString;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.DeclareString;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
 
 public record EsqlLookupPlan(String repositoryType, List<Hook> hooks) {
 
@@ -61,7 +49,7 @@ public record EsqlLookupPlan(String repositoryType, List<Hook> hooks) {
         var source = new StringBuilder("package ").append(packageName).append(";\n\n");
         source.append("public interface ").append(simpleName()).append(" {\n");
         for (var hook : hooks) {
-            source.append("    java.lang.String ").append(hook.method()).append('(');
+            source.append("    ").append(resultType(hook.lookup())).append(' ').append(hook.method()).append('(');
             for (int i = 0; i < hook.lookup().keys().size(); i++) {
                 if (i > 0) {
                     source.append(", ");
@@ -73,9 +61,17 @@ public record EsqlLookupPlan(String repositoryType, List<Hook> hooks) {
         return source.append("}\n").toString();
     }
 
+    static String resultType(Lookup lookup) {
+        if (lookup.row()) {
+            return "java.util.Map<java.lang.String, java.lang.String>";
+        }
+        return lookup.kind() == EsqlMapping.LookupKind.EXISTS ? "boolean" : "java.lang.String";
+    }
+
     private static void collect(List<Statement> statements, List<Hook> hooks) {
         for (var statement : statements) {
             switch (statement) {
+                case EsqlMapping.AssignRow assign -> collect(assign.lookup(), hooks);
                 case Assign assign -> collect(assign.value(), hooks);
                 case DeclareString declaration -> collect(declaration.initial(), hooks);
                 case AssignString assign -> collect(assign.value(), hooks);
@@ -85,8 +81,7 @@ public record EsqlLookupPlan(String repositoryType, List<Hook> hooks) {
                 case EnvironmentCreate create -> {
                 }
                 case Branch branch -> {
-                    collect(branch.left(), hooks);
-                    collect(branch.right(), hooks);
+                    collect(branch.condition(), hooks);
                     collect(branch.whenTrue(), hooks);
                     collect(branch.whenFalse(), hooks);
                 }
@@ -96,9 +91,12 @@ public record EsqlLookupPlan(String repositoryType, List<Hook> hooks) {
 
     private static void collect(Value value, List<Hook> hooks) {
         if (value instanceof Lookup lookup) {
+            lookup.keys().forEach(key -> collect(key.value(), hooks));
             hooks.add(new Hook("lookup" + (hooks.size() + 1), lookup));
+        } else if (value instanceof EsqlMapping.Operation operation) {
+            operation.arguments().forEach(argument -> collect(argument, hooks));
         } else if (value instanceof Coalesce coalesce) {
-            collect(coalesce.primary(), hooks);
+            coalesce.arguments().forEach(argument -> collect(argument, hooks));
         }
     }
 }

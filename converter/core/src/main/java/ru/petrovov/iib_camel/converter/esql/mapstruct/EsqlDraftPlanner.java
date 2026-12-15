@@ -1,24 +1,9 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
-
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowTokens.Token;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.*;
+
+import java.util.*;
 
 public final class EsqlDraftPlanner {
 
@@ -66,7 +51,7 @@ public final class EsqlDraftPlanner {
 
     public static List<Region> plan(String source) {
         try {
-            return new EsqlDraftPlanner(source).plan();
+            return new EsqlDraftPlanner(EsqlRoutineExpansion.expand(source, true)).plan();
         } catch (EsqlFlowTokens.Failure e) {
             return List.of(new Region(new Position(1, 1), lastLine(source), "Main", List.of(),
                     "Confirm statement boundaries before transferring this ESQL file; stopped at "
@@ -193,7 +178,7 @@ public final class EsqlDraftPlanner {
     private static boolean pure(Statement statement) {
         return switch (statement) {
             case Assign assign -> assign.target().root() == Root.OUTPUT && pure(assign.value());
-            case Branch branch -> pure(branch.left()) && pure(branch.right())
+            case Branch branch -> pure(branch.condition())
                     && branch.whenTrue().stream().allMatch(EsqlDraftPlanner::pure)
                     && branch.whenFalse().stream().allMatch(EsqlDraftPlanner::pure);
             default -> false;
@@ -203,8 +188,10 @@ public final class EsqlDraftPlanner {
     private static boolean pure(Value value) {
         return switch (value) {
             case Text ignored -> true;
+            case EsqlMapping.NullValue ignored -> true;
+            case EsqlMapping.Operation operation -> operation.arguments().stream().allMatch(EsqlDraftPlanner::pure);
             case Read read -> read.path().root() == Root.INPUT;
-            case Coalesce coalesce -> pure(coalesce.primary());
+            case Coalesce coalesce -> coalesce.arguments().stream().allMatch(EsqlDraftPlanner::pure);
             default -> false;
         };
     }

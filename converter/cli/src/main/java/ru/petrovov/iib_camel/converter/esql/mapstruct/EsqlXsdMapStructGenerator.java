@@ -1,35 +1,10 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import javax.lang.model.SourceVersion;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.*;
+import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel;
 
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.AssignString;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.DeclareString;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.NullValue;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Variable;
+import javax.lang.model.SourceVersion;
+import java.util.*;
 
 public final class EsqlXsdMapStructGenerator {
 
@@ -40,71 +15,48 @@ public final class EsqlXsdMapStructGenerator {
         public Field {
             steps = List.copyOf(steps);
         }
+
+        static Field from(XsdDtoModel.Field field) {
+            var steps = field.steps().stream()
+                .map(step -> new Step(step.getter(), step.setter(), step.javaType(), step.required())).toList();
+            return new Field(steps, field.required());
+        }
     }
 
     public record Step(String getter, String setter, String javaType, boolean required) {
     }
 
-    private record Leaf(Step step, int index) {
-    }
-
-    private static final class Container {
-        private final String javaType;
-        private final int index;
-        private final Map<String, Container> children = new LinkedHashMap<>();
-        private final Map<String, Leaf> leaves = new LinkedHashMap<>();
-        private final Step step;
-        private boolean tracksPresence;
-
-        private Container(String javaType, int index, Step step) {
-            this.javaType = javaType;
-            this.index = index;
-            this.step = step;
-        }
-
-        private List<String> presenceChecks() {
-            var result = new ArrayList<String>();
-            if (tracksPresence) {
-                result.add("state.present" + index);
-            }
-            leaves.values().forEach(leaf -> result.add("state.value" + leaf.index() + " != null"));
-            children.values().forEach(child -> result.addAll(child.presenceChecks()));
-            return result;
-        }
-    }
-
-    private final Map<Path, Integer> reads = new LinkedHashMap<>();
-    private final Map<Path, Integer> writes = new LinkedHashMap<>();
-    private final List<Field> inputs = new ArrayList<>();
+    private final Map<Path, Field> bindings = new LinkedHashMap<>();
+    private final Map<Path, String> computed = new LinkedHashMap<>();
+    private final Map<EsqlOutputTree, String> presenceFlags = new LinkedHashMap<>();
+    private final Map<Path, List<EsqlOutputTree>> containers = new LinkedHashMap<>();
+    private final EsqlOutputTree output = new EsqlOutputTree();
+    private final String outputType;
     private final StringBuilder source = new StringBuilder();
-    private final Container output;
-    private final String stateType;
-    private final Map<Path, List<Container>> containers = new LinkedHashMap<>();
     private final Map<Assign, XsdSubtreeCopy> copies;
     private final EsqlLookupPlan lookups;
     private final Map<Lookup, String> lookupMethods = new LinkedHashMap<>();
-    private int containerIndex = 1;
+    private final EsqlFieldMappings mappings;
+    private final Map<String, String> rows = new LinkedHashMap<>();
     private boolean workspace;
     private final Map<String, String> characterLocals = new LinkedHashMap<>();
     private int characterLocalIndex;
 
-    private EsqlXsdMapStructGenerator(String mapperName, String outputType,
+    private EsqlXsdMapStructGenerator(String inputType, String outputType,
                                       Map<Path, Field> inputBindings, Map<Path, Field> outputBindings,
                                       Map<Assign, XsdSubtreeCopy> copies, EsqlLookupPlan lookups) {
         this.copies = copies;
         this.lookups = lookups;
         lookups.hooks().forEach(hook -> lookupMethods.put(hook.lookup(), hook.method()));
-        stateType = mapperName + "State";
-        output = new Container(outputType, 0, null);
+        this.outputType = outputType;
+        mappings = new EsqlFieldMappings(inputType, bindings::get);
 
         for (var entry : ordered(inputBindings, Root.INPUT)) {
-            reads.put(entry.getKey(), inputs.size());
-            inputs.add(entry.getValue());
+            bindings.put(entry.getKey(), entry.getValue());
         }
         for (var entry : ordered(outputBindings, Root.OUTPUT)) {
-            int index = writes.size();
-            containers.put(entry.getKey(), addOutput(entry.getValue(), index));
-            writes.put(entry.getKey(), index);
+            containers.put(entry.getKey(), output.add(entry.getValue()));
+            bindings.put(entry.getKey(), entry.getValue());
         }
     }
 
@@ -126,7 +78,7 @@ public final class EsqlXsdMapStructGenerator {
         }
         requireType(inputType);
         requireType(outputType);
-        return new EsqlXsdMapStructGenerator(mapperName, outputType, input, output, copies, lookups)
+        return new EsqlXsdMapStructGenerator(inputType, outputType, input, output, copies, lookups)
                 .render(program, packageName, mapperName, inputType, environment);
     }
 
@@ -189,60 +141,24 @@ public final class EsqlXsdMapStructGenerator {
         }
     }
 
-    private List<Container> addOutput(Field field, int leafIndex) {
-        var path = new ArrayList<Container>();
-        var container = output;
-        for (int i = 0; i < field.steps().size(); i++) {
-            var step = field.steps().get(i);
-            String member = property(step.setter());
-            if (container.leaves.containsKey(member)) {
-                throw new IllegalArgumentException("Duplicate output Java member: " + member);
-            }
-            var child = container.children.get(member);
-            if (i == field.steps().size() - 1) {
-                if (child != null) {
-                    throw new IllegalArgumentException("Conflicting output Java member: " + member);
-                }
-                container.leaves.put(member, new Leaf(step, leafIndex));
-            } else if (child == null) {
-                child = new Container(step.javaType(), containerIndex++, step);
-                container.children.put(member, child);
-                container = child;
-            } else {
-                if (!child.step.equals(step)) {
-                    throw new IllegalArgumentException("Conflicting output Java container: " + member);
-                }
-                container = child;
-            }
-            if (child != null) {
-                path.add(child);
-            }
-        }
-        return path;
-    }
-
-    private static String property(String setter) {
-        String suffix = setter.substring(3);
-        if (suffix.length() > 1 && Character.isUpperCase(suffix.charAt(0))
-                && Character.isUpperCase(suffix.charAt(1))) {
-            return suffix;
-        }
-        return Character.toLowerCase(suffix.charAt(0)) + suffix.substring(1);
-    }
-
     private String render(Program program, String packageName, String mapperName, String inputType, boolean environment) {
-        source.append("package ").append(packageName).append(";\n\n")
-                .append("@org.mapstruct.Mapper\n")
-                .append("public abstract class ").append(mapperName).append(" {\n\n")
-                .append("    public final ").append(output.javaType).append(" map(")
+        classify(program.statements(), true);
+        var independent = mappings.group(select(program.statements(), true));
+        var ordered = select(program.statements(), false);
+        String valuesType = mapperName + "Values";
+        boolean hasValues = !computed.isEmpty();
+        source.append("    public final ").append(outputType).append(" map(")
                 .append(inputType).append(" input")
                 .append(environment ? ", java.util.Map<java.lang.String, java.lang.String> environment" : "")
                 .append(lookupMethods.isEmpty() ? "" : ", " + lookups.repositoryType() + " lookups")
                 .append(") {\n")
-                .append("        java.util.Objects.requireNonNull(input, \"input\");\n")
-                .append("        var state = new ").append(stateType).append("();\n");
-
-        workspace = usesWorkspace(program.statements());
+            .append("        java.util.Objects.requireNonNull(input, \"input\");\n");
+        if (hasValues) {
+            source.append("        var computed = new ").append(valuesType).append("();\n");
+        }
+        rows.values().forEach(name -> source.append("        java.util.Map<java.lang.String, java.lang.String> ")
+            .append(name).append(" = null;\n"));
+        workspace = usesWorkspace(ordered);
         if (workspace) {
             if (mapperName.equals("WorkEnvironment")) {
                 throw new IllegalArgumentException("Mapper name conflicts with generated WorkEnvironment class");
@@ -253,34 +169,134 @@ public final class EsqlXsdMapStructGenerator {
         if (!lookupMethods.isEmpty()) {
             source.append("        java.util.Objects.requireNonNull(lookups, \"lookups\");\n");
         }
-        statements(program.statements(), "        ");
-        source.append("        return create0(state);\n")
-                .append("    }\n\n")
-                .append("    private static boolean sqlEquals(java.lang.String left, java.lang.String right) {\n")
-                .append("        return left != null && left.equals(right);\n")
-                .append("    }\n\n");
+        statements(ordered, "        ");
+        String cleanup = output.cleanup();
+        source.append(cleanup.isEmpty() ? "        return " : "        var target = ")
+            .append("mapFields(input").append(hasValues ? ", computed" : "").append(");\n");
+        if (!cleanup.isEmpty()) {
+            source.append(cleanup).append("        return target;\n");
+        }
+        source.append("    }\n\n    @BeanMapping(ignoreByDefault = true)\n");
+        independent.forEach((field, rules) -> mappings.append(source, field, rules, hasValues));
+        computed.forEach((path, member) -> source.append("    @Mapping(target = \"")
+            .append(EsqlFieldMappings.target(bindings.get(path))).append("\", source = \"computed.")
+            .append(member).append("\")\n"));
+        source.append("    protected abstract ").append(outputType).append(" mapFields(")
+            .append(inputType).append(" input").append(hasValues ? ", " + valuesType + " computed" : "")
+            .append(");\n").append(mappings.methods());
 
         if (workspace) {
             EsqlEnvironmentJava.appendTo(source);
         }
         lookups.hooks().forEach(this::renderLookup);
-        for (int i = 0; i < inputs.size(); i++) {
-            renderRead(i, inputType, inputs.get(i));
+        if (hasValues) {
+            source.append("\n    protected static final class ").append(valuesType).append(" {\n");
+            computed.values().forEach(name -> source.append("        public java.lang.String ").append(name).append(";\n"));
+            presenceFlags.values().forEach(name -> source.append("        private boolean ").append(name).append(";\n"));
+            source.append("    }\n");
         }
-        renderContainer(output);
-        source.append("    protected static final class ").append(stateType).append(" {\n");
-        for (int i = 0; i < writes.size(); i++) {
-            source.append("        public java.lang.String value").append(i).append(";\n");
+        return mappings.mapper(packageName, mapperName, source);
+    }
+
+    private void classify(List<Statement> statements, boolean independent) {
+        for (var statement : statements) {
+            var position = statement.position();
+            switch (statement) {
+                case Assign assign -> {
+                    var copy = copies.get(assign);
+                    if (copy != null) {
+                        copy.fields().forEach(field -> compute(field.target(), position));
+                    } else {
+                        bound(assign.target(), position);
+                        if (!independent(assign.value(), position) || !independent) {
+                            compute(assign.target(), position);
+                        }
+                    }
+                }
+                case Branch branch -> {
+                    boolean pure = independent(branch.condition(), position);
+                    classify(branch.whenTrue(), independent && pure);
+                    classify(branch.whenFalse(), independent && pure);
+                }
+                case EsqlMapping.AssignRow row -> {
+                    rowName(row.symbol());
+                    independent(row.lookup(), position);
+                }
+                case DeclareString declaration -> independent(declaration.initial(), position);
+                case AssignString assign -> independent(assign.value(), position);
+                case EnvironmentAssign assign -> independent(assign.value(), position);
+                case EnvironmentBind ignored -> {
+                }
+                case EnvironmentCreate ignored -> {
+                }
+            }
         }
-        containers.values().stream().flatMap(List::stream).distinct()
-                .filter(container -> container.tracksPresence)
-                .forEach(container -> source.append("        private boolean present")
-                        .append(container.index).append(";\n"));
-        return source.append("    }\n}\n").toString();
+    }
+
+    private boolean independent(Value value, Position position) {
+        return switch (value) {
+            case Text ignored -> true;
+            case NullValue ignored -> true;
+            case Coalesce coalesce -> independent(coalesce.arguments(), position);
+            case EsqlMapping.Operation operation -> independent(operation.arguments(), position);
+            case EsqlMapping.RowRead row -> {
+                rowName(row.symbol());
+                yield false;
+            }
+            case Read read -> {
+                bound(read.path(), position);
+                if (read.path().root() == Root.OUTPUT) {
+                    compute(read.path(), position);
+                }
+                yield read.path().root() == Root.INPUT;
+            }
+            case Lookup lookup -> {
+                lookup.keys().forEach(key -> independent(key.value(), lookup.position()));
+                yield false;
+            }
+            default -> false;
+        };
+    }
+
+    private boolean independent(List<Value> arguments, Position position) {
+        boolean pure = true;
+        for (var argument : arguments) {
+            pure &= independent(argument, position);
+        }
+        return pure;
+    }
+
+    private String rowName(String symbol) {
+        return rows.computeIfAbsent(symbol, key -> "row" + rows.size());
+    }
+
+    private void compute(Path path, Position position) {
+        computed.computeIfAbsent(path, key -> mappings.uniqueName("value", bound(key, position)));
+    }
+
+    private List<Statement> select(List<Statement> statements, boolean independent) {
+        var selected = new ArrayList<Statement>();
+        for (var statement : statements) {
+            if (statement instanceof Branch branch) {
+                var yes = select(branch.whenTrue(), independent);
+                var no = select(branch.whenFalse(), independent);
+                if (!yes.isEmpty() || !no.isEmpty()) {
+                    selected.add(new Branch(branch.position(), branch.condition(), yes, no));
+                }
+            } else if (statement instanceof Assign assign) {
+                if (independent == (!copies.containsKey(assign) && !computed.containsKey(assign.target()))) {
+                    selected.add(assign);
+                }
+            } else if (!independent) {
+                selected.add(statement);
+            }
+        }
+        return selected;
     }
 
     private void renderLookup(EsqlLookupPlan.Hook hook) {
-        source.append("    private static java.lang.String ").append(hook.method()).append('(')
+        source.append("\n    private static ").append(EsqlLookupPlan.resultType(hook.lookup())).append(' ')
+            .append(hook.method()).append('(')
                 .append(lookups.repositoryType()).append(" lookups");
         var names = new ArrayList<String>();
         for (int i = 0; i < hook.lookup().keys().size(); i++) {
@@ -288,64 +304,16 @@ public final class EsqlXsdMapStructGenerator {
             names.add(name);
             source.append(", java.lang.String ").append(name);
         }
-        source.append(") {\n")
-                .append("        if (")
+        source.append(") {\n");
+        if (hook.lookup().kind() != EsqlMapping.LookupKind.PROCEDURE) {
+            source.append("        if (")
                 .append(String.join(" || ", names.stream().map(name -> name + " == null").toList()))
-                .append(") {\n            return null;\n        }\n")
-                .append("        return lookups.").append(hook.method()).append('(')
+                .append(") {\n            return ")
+                .append(hook.lookup().kind() == EsqlMapping.LookupKind.EXISTS ? "false" : "null")
+                .append(";\n        }\n");
+        }
+        source.append("        return lookups.").append(hook.method()).append('(')
                 .append(String.join(", ", names)).append(");\n    }\n\n");
-    }
-
-    private void renderRead(int index, String inputType, Field field) {
-        source.append("    private static java.lang.String read").append(index)
-                .append('(').append(inputType).append(" input) {\n");
-        var receiver = "input";
-        for (int i = 0; i < field.steps().size(); i++) {
-            var getter = field.steps().get(i).getter();
-            if (i == field.steps().size() - 1) {
-                source.append("        return ").append(receiver).append('.').append(getter).append("();\n");
-            } else {
-                var variable = "part" + i;
-                source.append("        var ").append(variable).append(" = ").append(receiver)
-                        .append('.').append(getter).append("();\n")
-                        .append("        if (").append(variable).append(" == null) {\n")
-                        .append("            return null;\n")
-                        .append("        }\n");
-                receiver = variable;
-            }
-        }
-        source.append("    }\n\n");
-    }
-
-    private void renderContainer(Container container) {
-        source.append("    private ").append(container.javaType).append(" create").append(container.index)
-                .append('(').append(stateType).append(" state) {\n")
-                .append("        var target = new ").append(container.javaType).append("();\n");
-        if (!container.leaves.isEmpty()) {
-            source.append("        apply").append(container.index).append("(state, target);\n");
-        }
-        for (var child : container.children.values()) {
-            var nonNull = child.presenceChecks();
-            source.append("        if (").append(String.join(" || ", nonNull)).append(") {\n")
-                    .append("            target.").append(child.step.setter()).append("(create")
-                    .append(child.index).append("(state));\n")
-                    .append("        }\n");
-        }
-        source.append("        return target;\n")
-                .append("    }\n\n");
-
-        if (!container.leaves.isEmpty()) {
-            source.append("    @org.mapstruct.BeanMapping(ignoreByDefault = true)\n");
-            for (var entry : container.leaves.entrySet()) {
-                source.append("    @org.mapstruct.Mapping(target = \"").append(entry.getKey())
-                        .append("\", source = \"state.value").append(entry.getValue().index()).append("\")\n");
-            }
-            source.append("    protected abstract void apply").append(container.index)
-                    .append('(').append(stateType).append(" state, @org.mapstruct.MappingTarget ")
-                    .append(container.javaType).append(" target);\n\n");
-        }
-
-        container.children.values().forEach(this::renderContainer);
     }
 
     private static boolean usesWorkspace(List<Statement> statements) {
@@ -371,6 +339,8 @@ public final class EsqlXsdMapStructGenerator {
         for (Statement statement : statements) {
             var position = statement.position();
             switch (statement) {
+                case EsqlMapping.AssignRow row -> source.append(indent).append(rowName(row.symbol()))
+                    .append(" = ").append(expression(row.lookup(), position)).append(";\n");
                 case DeclareString declaration -> {
                     if (characterLocals.containsKey(declaration.symbol())) {
                         throw localError(position, "Duplicate CHARACTER local: " + declaration.symbol());
@@ -402,9 +372,7 @@ public final class EsqlXsdMapStructGenerator {
                     }
                 }
                 case Branch branch -> {
-                    source.append(indent).append("if (sqlEquals(")
-                            .append(expression(branch.left(), position)).append(", ")
-                            .append(expression(branch.right(), position)).append(")) {\n");
+                    source.append(indent).append("if (").append(expression(branch.condition(), position)).append(") {\n");
                     statements(branch.whenTrue(), indent + "    ");
                     if (!branch.whenFalse().isEmpty()) {
                         source.append(indent).append("} else {\n");
@@ -435,17 +403,16 @@ public final class EsqlXsdMapStructGenerator {
     }
 
     private void subtree(XsdSubtreeCopy copy, String indent) {
-        var visited = new HashSet<Container>();
+        var visited = new HashSet<EsqlOutputTree>();
         for (var field : copy.fields()) {
             var chain = containers.get(field.target());
             var path = ((Read) field.value()).path();
-            var steps = inputs.get(bound(reads, path, field.position())).steps();
+            var steps = bound(path, field.position()).steps();
             for (int depth = Math.max(1, copy.outputDepth()); depth <= chain.size(); depth++) {
                 var node = chain.get(depth - 1);
                 if (visited.add(node)) {
-                    node.tracksPresence = true;
                     int inputDepth = depth - copy.outputDepth() + copy.inputDepth();
-                    source.append(indent).append("state.present").append(node.index).append(" = ")
+                    source.append(indent).append("computed.").append(node.presenceFlag(presenceFlags)).append(" = ")
                             .append(presence(steps, inputDepth)).append(";\n");
                 }
             }
@@ -468,6 +435,10 @@ public final class EsqlXsdMapStructGenerator {
 
     private String expression(Value value, Position position) {
         return switch (value) {
+            case EsqlMapping.Operation operation -> mappings.strings.render(operation,
+                argument -> expression(argument, position));
+            case EsqlMapping.RowRead row -> "(" + rowName(row.symbol()) + " == null ? null : "
+                + rowName(row.symbol()) + ".get(" + literal(row.column()) + "))";
             case Text text -> literal(text.value());
             case NullValue ignored -> "null";
             case Variable variable -> characterLocal(variable.symbol(), position);
@@ -477,25 +448,25 @@ public final class EsqlXsdMapStructGenerator {
             case Lookup lookup -> lookupMethods.get(lookup) + "(lookups, "
                     + String.join(", ", lookup.keys().stream()
                             .map(key -> expression(key.value(), lookup.position())).toList()) + ")";
-            case Coalesce coalesce -> "java.util.Objects.requireNonNullElse("
-                    + expression(coalesce.primary(), position) + ", " + literal(coalesce.fallback().value()) + ")";
+            case Coalesce coalesce -> EsqlFieldMappings.coalesce(coalesce, argument -> expression(argument, position));
             case Read read -> read.path().root() == Root.OUTPUT
                     ? output(read.path(), position)
-                    : "read" + bound(reads, read.path(), position) + "(input)";
+                : EsqlFieldMappings.readInput(bound(read.path(), position));
         };
     }
 
     private String output(Path path, Position position) {
-        return "state.value" + bound(writes, path, position);
+        bound(path, position);
+        return "computed." + computed.get(path);
     }
 
-    private static int bound(Map<Path, Integer> bindings, Path path, Position position) {
-        var index = bindings.get(path);
-        if (index == null) {
+    private Field bound(Path path, Position position) {
+        var field = bindings.get(path);
+        if (field == null) {
             throw new IllegalArgumentException(position.line() + ":" + position.column()
                     + ": Unbound " + path.root() + " path: " + path);
         }
-        return index;
+        return field;
     }
 
     private static String literal(String text) {

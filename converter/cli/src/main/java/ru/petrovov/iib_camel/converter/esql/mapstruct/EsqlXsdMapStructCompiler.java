@@ -1,42 +1,17 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.*;
+import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel;
+import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.Model;
+
+import javax.lang.model.SourceVersion;
+import javax.xml.namespace.QName;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import javax.lang.model.SourceVersion;
-import javax.xml.namespace.QName;
-
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.AssignString;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.DeclareString;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.NullValue;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Variable;
-import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel;
-import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.Model;
+import java.util.*;
 
 public final class EsqlXsdMapStructCompiler {
 
@@ -327,12 +302,15 @@ public final class EsqlXsdMapStructCompiler {
             var outerLocals = Set.copyOf(characterLocals.keySet());
             for (var statement : statements) {
                 if (statement instanceof Assign assign) {
-                    if (payloadMode && assign.value() instanceof Read read && read.path().root() == Root.INPUT
+                    if (payloadMode && !assign.valueOnly() && assign.value() instanceof Read read
+                        && read.path().root() == Root.INPUT
                             && !target.fields().containsKey(names(assign.target()))) {
                         copySubtree(assign, read.path(), assigned, knownInputValues);
                     } else {
                         checkScalar(assign, assigned, knownInputValues);
                     }
+                } else if (statement instanceof EsqlMapping.AssignRow row) {
+                    read(row.lookup(), row.position(), knownInputValues, assigned);
                 } else if (statement instanceof DeclareString declaration) {
                     if (characterLocals.containsKey(declaration.symbol())) {
                         throw error(declaration.position(), "Duplicate CHARACTER local: " + declaration.symbol());
@@ -355,19 +333,20 @@ public final class EsqlXsdMapStructCompiler {
                         environment.write(assign.path(), assign.position(), present);
                     }
                 } else if (statement instanceof Branch branch) {
-                    read(branch.left(), branch.position(), knownInputValues, assigned);
-                    read(branch.right(), branch.position(), knownInputValues, assigned);
+                    read(branch.condition(), branch.position(), knownInputValues, assigned);
                     var whenTrue = new HashSet<>(assigned);
                     var whenFalse = new HashSet<>(assigned);
                     var thenValues = new HashSet<>(knownInputValues);
-                    addRead(branch.left(), thenValues);
-                    addRead(branch.right(), thenValues);
                     var otherwise = environment.copy();
                     var otherwiseLocals = new HashMap<>(characterLocals);
-                    assumeNonNullLocal(branch.left());
-                    assumeNonNullLocal(branch.right());
-                    environment.refine(branch.left(), branch.position());
-                    environment.refine(branch.right(), branch.position());
+                    if (branch.condition().op() == EsqlMapping.Op.EQUAL
+                        || branch.condition().op() == EsqlMapping.Op.IS_NOT_NULL) {
+                        for (var argument : branch.condition().arguments()) {
+                            addRead(argument, thenValues);
+                            assumeNonNullLocal(argument);
+                            environment.refine(argument, branch.position());
+                        }
+                    }
                     check(branch.whenTrue(), whenTrue, thenValues);
                     var onMatch = environment;
                     var onMatchLocals = characterLocals;
@@ -466,7 +445,20 @@ public final class EsqlXsdMapStructCompiler {
             if (value instanceof Text) {
                 return true;
             }
-            if (value instanceof NullValue) {
+            if (value instanceof EsqlMapping.Operation operation) {
+                var args = operation.arguments();
+                if (operation.op() == EsqlMapping.Op.CHOICE) {
+                    read(args.getFirst(), position, knownInputValues, assigned);
+                    return read(args.get(1), position, knownInputValues, assigned)
+                        & read(args.get(2), position, knownInputValues, assigned);
+                }
+                boolean present = true;
+                for (var argument : args) {
+                    present &= read(argument, position, knownInputValues, assigned);
+                }
+                return present;
+            }
+            if (value instanceof NullValue || value instanceof EsqlMapping.RowRead) {
                 return false;
             }
             if (value instanceof Variable local) {
@@ -487,8 +479,11 @@ public final class EsqlXsdMapStructCompiler {
                 return false;
             }
             if (value instanceof Coalesce coalesce) {
-                read(coalesce.primary(), position, knownInputValues, assigned);
-                return true;
+                boolean present = false;
+                for (var argument : coalesce.arguments()) {
+                    present |= read(argument, position, knownInputValues, assigned);
+                }
+                return present;
             }
             var path = ((Read) value).path();
             var names = resolve(path, position);
@@ -526,9 +521,7 @@ public final class EsqlXsdMapStructCompiler {
             if (field == null) {
                 throw error(position, "Unbound " + path.root() + " XSD path: " + qnames);
             }
-            var steps = field.steps().stream().map(step -> new EsqlXsdMapStructGenerator.Step(
-                    step.getter(), step.setter(), step.javaType(), step.required())).toList();
-            (input ? inputs : outputs).put(path, new EsqlXsdMapStructGenerator.Field(steps, field.required()));
+            (input ? inputs : outputs).put(path, EsqlXsdMapStructGenerator.Field.from(field));
             return List.copyOf(qnames);
         }
 

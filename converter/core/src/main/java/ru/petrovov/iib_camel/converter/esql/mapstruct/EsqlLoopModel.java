@@ -1,10 +1,10 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
-import java.util.List;
-
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Segment;
+
+import java.util.List;
 
 public final class EsqlLoopModel {
 
@@ -102,7 +102,7 @@ public final class EsqlLoopModel {
     }
 
     public sealed interface Value permits Text, IntegerValue, Read, Variable, Cardinality, Arithmetic, NullValue,
-            EnvironmentRead, Coalesce, CharacterVariable {
+        EnvironmentRead, Coalesce, CharacterVariable, Trim, Substring {
     }
 
     public record Text(String value) implements Value {
@@ -117,7 +117,23 @@ public final class EsqlLoopModel {
     public record EnvironmentRead(EnvironmentPath path) implements Value {
     }
 
-    public record Coalesce(Value primary, Text fallback) implements Value {
+    public record Coalesce(List<Value> arguments) implements Value {
+        public Coalesce {
+            arguments = List.copyOf(arguments);
+            if (arguments.size() < 2) {
+                throw new IllegalArgumentException("COALESCE requires at least two arguments");
+            }
+        }
+
+        public Coalesce(Value primary, Text fallback) {
+            this(List.of(primary, fallback));
+        }
+    }
+
+    public record Trim(Value source) implements Value {
+    }
+
+    public record Substring(Value source, int start, int length) implements Value {
     }
 
     public record Variable(String symbol) implements Value {

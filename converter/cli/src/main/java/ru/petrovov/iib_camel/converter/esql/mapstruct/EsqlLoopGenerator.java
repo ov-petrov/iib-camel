@@ -1,51 +1,15 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-
-import javax.xml.namespace.QName;
-
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Append;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Arithmetic;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Assign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.AssignCharacter;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.AssignInt;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.At;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Bind;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Branch;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Cardinality;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.CharacterVariable;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Coalesce;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Condition;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.DeclareCharacter;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.DeclareInt;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.EnvironmentAssign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.EnvironmentBind;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.EnvironmentCreate;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.EnvironmentRead;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.ForEach;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.IntegerValue;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.NullValue;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Program;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Read;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Ref;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Repeat;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Root;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Selection;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Statement;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Step;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Text;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Value;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Variable;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.*;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Segment;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlXsdMapStructCompiler.EnvironmentFacts;
 import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.Model;
 import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.NodeStep;
+
+import javax.xml.namespace.QName;
+import java.util.*;
 
 final class EsqlLoopGenerator {
 
@@ -100,6 +64,10 @@ final class EsqlLoopGenerator {
     private record WriteKey(String owner, String property) {
     }
 
+    private record RowCopy(Cursor source, Cursor target, String from, String to, String calculation, Cursor context) {
+    }
+
+    private final StringBuilder rowMethods = new StringBuilder();
     private final StringBuilder code = new StringBuilder();
     private final Model source;
     private final Model target;
@@ -107,6 +75,7 @@ final class EsqlLoopGenerator {
     private final Set<String> environmentKeys;
     private EnvironmentFacts environment = new EnvironmentFacts();
     private boolean usesEnvironment;
+    private boolean usesStrings;
     private String scalarType;
     private int sequence;
 
@@ -145,15 +114,20 @@ final class EsqlLoopGenerator {
         line("        ", "java.util.Objects.requireNonNull(input, \"input\");");
         line("        ", "var target = new " + target.javaType() + "();");
         code.append(body);
-        if (writes.isEmpty() && program.statements().stream().noneMatch(EsqlLoopGenerator::containsAppend)) {
+        if (writes.isEmpty() && rowMethods.isEmpty()
+            && program.statements().stream().noneMatch(EsqlLoopGenerator::containsAppend)) {
             throw error(new Position(1, 1), "No supported XML payload writes in loop mapping");
         }
         validate(target, List.of(target.root()), "target", "        ");
         line("        ", "return target;");
         line("    ", "}");
+        code.append(rowMethods);
         writeMethods();
         if (usesEnvironment) {
             EsqlEnvironmentJava.appendTo(code);
+        }
+        if (usesStrings) {
+            code.append(EsqlStringJava.helpers());
         }
         code.append(HELPERS);
         line("", "}");
@@ -172,12 +146,20 @@ final class EsqlLoopGenerator {
     }
 
     private void statements(List<Statement> statements, Scope scope, String indent) {
-        for (var statement : statements) {
+        for (int i = 0; i < statements.size(); i++) {
+            var statement = statements.get(i);
             switch (statement) {
                 case ForEach loop -> foreach(loop, scope, indent);
                 case Repeat loop -> repeat(loop, scope, indent);
                 case Branch branch -> branch(branch, scope, indent);
-                case Assign assign -> assign(assign, scope, indent);
+                case Assign assign -> {
+                    var copy = rowCopy(assign, scope);
+                    if (copy == null) {
+                        assign(assign, scope, indent);
+                    } else {
+                        i = copyFields(statements, i, copy, scope, indent);
+                    }
+                }
                 case DeclareInt declaration -> declareVariable(declaration.symbol(), declaration.initial(),
                         Type.INTEGER, declaration.position(), scope, indent);
                 case DeclareCharacter declaration -> declareVariable(declaration.symbol(), declaration.initial(),
@@ -202,13 +184,22 @@ final class EsqlLoopGenerator {
                     if (assign.value() instanceof NullValue) {
                         environment.delete(assign.path(), assign.position());
                     } else {
-                        environment.write(assign.path(), assign.position(), assign.value() instanceof Text
-                                || assign.value() instanceof Coalesce);
+                        environment.write(assign.path(), assign.position(), definitelyPresent(assign.value()));
                     }
                     line(indent, "workEnvironment.write(" + value + ", " + arguments(assign.path()) + ");");
                 }
             }
         }
+    }
+
+    private static boolean definitelyPresent(Value value) {
+        return switch (value) {
+            case Text ignored -> true;
+            case Coalesce coalesce -> coalesce.arguments().stream().anyMatch(EsqlLoopGenerator::definitelyPresent);
+            case Trim trim -> definitelyPresent(trim.source());
+            case Substring substring -> definitelyPresent(substring.source());
+            default -> false;
+        };
     }
 
     private String arguments(EnvironmentPath path) {
@@ -308,6 +299,112 @@ final class EsqlLoopGenerator {
             line(indent, "}");
         }
         line(indent, list + ".add(new " + binding.javaType() + "());");
+    }
+
+    private RowCopy rowCopy(Assign assign, Scope scope) {
+        if (!directMember(assign.target())) {
+            return null;
+        }
+        var target = scope.references().get(assign.target().symbol());
+        if (target == null || !target.output()) {
+            return null;
+        }
+        var sources = new ArrayList<Cursor>();
+        if (!rowInputs(assign.value(), scope, sources) || sources.isEmpty()) {
+            return null;
+        }
+        var output = member(target, assign.target());
+        if (output.collection() || !STRING.equals(output.javaType())) {
+            return null;
+        }
+        String to = javaProperty(output.setter(), assign.position());
+        var first = sources.getFirst();
+        if (assign.value() instanceof Read read) {
+            var input = member(first, read.path());
+            if (input.collection() || !STRING.equals(input.javaType())) {
+                return null;
+            }
+            return new RowCopy(first, target, javaProperty(input.setter(), read.path().position()), to, null, null);
+        }
+        var context = sources.size() == 2 ? sources.getLast() : null;
+        String calculation = typed(assign.value(), Type.TEXT, scope, assign.position());
+        return new RowCopy(first, target, ".", to, calculation, context);
+    }
+
+    private boolean rowInputs(Value value, Scope scope, List<Cursor> sources) {
+        return switch (value) {
+            case Text ignored -> true;
+            case NullValue ignored -> true;
+            case Trim trim -> rowInputs(trim.source(), scope, sources);
+            case Substring substring -> rowInputs(substring.source(), scope, sources);
+            case Coalesce coalesce -> coalesce.arguments().stream().allMatch(item -> rowInputs(item, scope, sources));
+            case Read read -> {
+                if (!directMember(read.path())) {
+                    yield false;
+                }
+                var from = scope.references().get(read.path().symbol());
+                if (from == null || from.output()) {
+                    yield false;
+                }
+                if (!sources.contains(from)) {
+                    sources.add(from);
+                }
+                yield sources.size() <= 2;
+            }
+            default -> false;
+        };
+    }
+
+    private static boolean directMember(Ref ref) {
+        return ref.root() == Root.ALIAS && ref.steps().size() == 1 && ref.steps().getFirst().index() == null;
+    }
+
+    private static NodeStep member(Cursor owner, Ref ref) {
+        return step(owner, extend(owner.path(), name(ref.steps().getFirst().segment())), ref.position());
+    }
+
+    private int copyFields(List<Statement> statements, int start, RowCopy first, Scope scope, String indent) {
+        var fields = new LinkedHashMap<String, RowCopy>();
+        fields.put(first.to(), first);
+        Cursor context = first.context();
+        int end = start + 1;
+        while (end < statements.size() && statements.get(end) instanceof Assign assign) {
+            var copy = rowCopy(assign, scope);
+            if (copy == null || !first.source().equals(copy.source()) || !first.target().equals(copy.target())
+                || context != null && copy.context() != null && !context.equals(copy.context())
+                || fields.putIfAbsent(copy.to(), copy) != null) {
+                break;
+            }
+            if (copy.context() != null) {
+                context = copy.context();
+            }
+            end++;
+        }
+        String method = local("mapRow");
+        String inputs = first.source().java() + (context == null ? "" : ", " + context.java());
+        String parameters = first.source().javaType() + " " + first.source().java();
+        if (context != null) {
+            parameters += ", @org.mapstruct.Context " + context.javaType() + " " + context.java();
+        }
+        line(indent, method + "(" + inputs + ", " + first.target().java() + ");");
+        rowMethods.append("\n    @org.mapstruct.BeanMapping(ignoreByDefault = true)\n");
+        var qualifiers = new StringBuilder();
+        for (var copy : fields.values()) {
+            rowMethods.append("    @org.mapstruct.Mapping(target = ").append(literal(copy.to()))
+                .append(", source = ").append(literal(copy.from()));
+            if (copy.calculation() != null) {
+                String name = method + Character.toUpperCase(copy.to().charAt(0)) + copy.to().substring(1);
+                rowMethods.append(", qualifiedByName = ").append(literal(name));
+                qualifiers.append("\n    @org.mapstruct.Named(").append(literal(name)).append(")\n")
+                    .append("    protected java.lang.String ").append(name).append('(').append(parameters)
+                    .append(") {\n        return ").append(copy.calculation()).append(";\n    }\n");
+            }
+            rowMethods.append(")\n");
+        }
+        rowMethods.append("    protected abstract void ").append(method).append("(").append(parameters)
+            .append(", @org.mapstruct.MappingTarget ").append(first.target().javaType()).append(" target);\n")
+            .append(qualifiers);
+        return end - 1;
     }
 
     private void assign(Assign assign, Scope scope, String indent) {
@@ -488,9 +585,21 @@ final class EsqlLoopGenerator {
                 yield new Expression("workEnvironment.read(" + arguments(read.path()) + ")", Type.TEXT);
             }
             case Coalesce coalesce -> {
-                var primary = typed(coalesce.primary(), Type.TEXT, scope, position);
-                yield new Expression("java.util.Objects.requireNonNullElse(" + primary + ", "
-                        + literal(coalesce.fallback().value()) + ")", Type.TEXT);
+                var expressions = coalesce.arguments().stream()
+                    .map(argument -> argument instanceof NullValue ? "(java.lang.String) null"
+                        : typed(argument, Type.TEXT, scope, position))
+                    .toList();
+                yield new Expression(EsqlFieldMappings.coalesce(expressions,
+                    coalesce.arguments().getLast() instanceof Text), Type.TEXT);
+            }
+            case Trim trim -> {
+                usesStrings = true;
+                yield new Expression("trim(" + typed(trim.source(), Type.TEXT, scope, position) + ")", Type.TEXT);
+            }
+            case Substring substring -> {
+                usesStrings = true;
+                yield new Expression("substring(" + typed(substring.source(), Type.TEXT, scope, position)
+                    + ", " + substring.start() + ", " + substring.length() + ")", Type.TEXT);
             }
             case Arithmetic arithmetic -> {
                 var operator = switch (arithmetic.operator()) {

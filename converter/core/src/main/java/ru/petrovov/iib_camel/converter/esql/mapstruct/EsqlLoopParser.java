@@ -1,21 +1,13 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Deque;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.regex.Pattern;
-
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowTokens.Token;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.*;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Segment;
+
+import java.util.*;
+import java.util.regex.Pattern;
 
 public final class EsqlLoopParser {
 
@@ -193,6 +185,7 @@ public final class EsqlLoopParser {
             return new AssignCharacter(position, local.symbol(), value(0));
         }
         var target = output();
+        accept("VALUE");
         expect("=");
         return new Assign(position, target, value(0));
     }
@@ -295,11 +288,30 @@ public final class EsqlLoopParser {
         }
         if (accept("COALESCE")) {
             expect("(");
-            var primary = value(depth + 1);
-            expect(",");
-            var fallback = new Text(literal());
+            var arguments = new ArrayList<Value>();
+            arguments.add(value(depth + 1));
+            do {
+                expect(",");
+                arguments.add(value(depth + 1));
+            } while (at(","));
             expect(")");
-            return new Coalesce(primary, fallback);
+            return new Coalesce(arguments);
+        }
+        if (at("TRIM") && lookup(start.text()) == null) {
+            expect("TRIM", "(");
+            var source = value(depth + 1);
+            expect(")");
+            return new Trim(source);
+        }
+        if (at("SUBSTRING") && lookup(start.text()) == null) {
+            expect("SUBSTRING", "(");
+            var source = value(depth + 1);
+            expect("FROM");
+            int offset = substringNumber(depth, false);
+            expect("FOR");
+            int length = substringNumber(depth, true);
+            expect(")");
+            return new Substring(source, offset, length);
         }
         if (accept("CARDINALITY")) {
             expect("(");
@@ -334,6 +346,16 @@ public final class EsqlLoopParser {
             return new CharacterVariable(local.symbol());
         }
         return new Read(reference(false, depth));
+    }
+
+    private int substringNumber(int depth, boolean length) {
+        var token = current();
+        if (!(value(depth + 1) instanceof IntegerValue number)
+            || number.value() < (length ? 0 : Integer.MIN_VALUE) || number.value() > Integer.MAX_VALUE) {
+            throw token.error(length ? "Expected a nonnegative SUBSTRING length literal"
+                : "Expected a SUBSTRING position literal");
+        }
+        return (int) number.value();
     }
 
     private Ref output() {

@@ -1,36 +1,9 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.regex.Pattern;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.*;
 
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.AssignString;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.DeclareString;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.LookupKey;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.NullValue;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Segment;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Variable;
+import java.util.*;
+import java.util.regex.Pattern;
 
 public final class EsqlMapStructParser {
 
@@ -49,7 +22,11 @@ public final class EsqlMapStructParser {
     }
 
     public static Program parse(String source, boolean payloadMode) {
-        return new Parser(Objects.requireNonNull(source, "source"), payloadMode).parse();
+        Objects.requireNonNull(source, "source");
+        if (!payloadMode) {
+            source = EsqlRoutineExpansion.mainOnly(EsqlRoutineExpansion.expand(source, false));
+        }
+        return new Parser(source, payloadMode).parse();
     }
 
     static List<Statement> draftStatements(String source, Map<String, Path> aliases, Map<String, String> namespaces) {
@@ -90,7 +67,7 @@ public final class EsqlMapStructParser {
     }
 
     private enum Kind {
-        WORD, QUOTED_NAME, STRING, DOT, COLON, EQUAL, LPAREN, RPAREN, COMMA, SEMICOLON, EOF
+        WORD, QUOTED_NAME, STRING, NUMBER, STAR, CONCAT, DOT, COLON, EQUAL, LPAREN, RPAREN, COMMA, SEMICOLON, EOF
     }
 
     private record Token(Kind kind, String text, Position position) {
@@ -108,6 +85,9 @@ public final class EsqlMapStructParser {
         private final Map<String, Path> aliases = new HashMap<>();
         private Map<String, String> environmentAliases = new HashMap<>();
         private Map<String, String> stringVariables = new HashMap<>();
+        private final Set<String> rows = new java.util.HashSet<>();
+        private final Set<String> rowValues = new java.util.HashSet<>();
+        private int expressionDepth;
         private int nextSlot;
         private int nextString;
         private Token current;
@@ -156,7 +136,7 @@ public final class EsqlMapStructParser {
 
         private Token declarationName() {
             Token name = variableName();
-            if (namespaces.containsKey(name.text()) || aliases.containsKey(name.text())
+            if (rows.contains(name.text()) || namespaces.containsKey(name.text()) || aliases.containsKey(name.text())
                     || environmentAliases.containsKey(name.text()) || stringVariables.containsKey(name.text())
                     || name.is("InputRoot") || name.is("OutputRoot")
                     || (payloadMode && (name.is("Environment") || name.is("COALESCE") || name.is("THE")))) {
@@ -172,6 +152,9 @@ public final class EsqlMapStructParser {
                 String uri = expect(Kind.STRING, "a namespace URI string").text();
                 expect(Kind.SEMICOLON, "';'");
                 namespaces.put(name.text(), uri);
+            } else if (statements != null && payloadMode && accept("ROW")) {
+                rows.add(name.text());
+                expect(Kind.SEMICOLON, "';'");
             } else if (statements != null && acceptStringType()) {
                 declareString(name, position, statements);
             } else if (statements != null && accept("REFERENCE")) {
@@ -180,11 +163,7 @@ public final class EsqlMapStructParser {
                     bind(name, position, statements);
                     return;
                 }
-                Position reference = current.position();
                 Path path = path();
-                if (path.root() != Root.INPUT && !payloadMode) {
-                    throw error(reference, "only input XMLNSC paths may be aliased");
-                }
                 expect(Kind.SEMICOLON, "';'");
                 aliases.put(name.text(), path);
             } else {
@@ -197,11 +176,13 @@ public final class EsqlMapStructParser {
 
         private List<Statement> statements(int depth, boolean topLevel) {
             List<Statement> result = new ArrayList<>();
-            while (!current.is("END") && !(topLevel ? current.is("RETURN") : current.is("ELSE"))) {
+            while (!current.is("END") && !(topLevel ? current.is("RETURN") : current.is("ELSE") || current.is("ELSEIF"))) {
                 if (current.is("SET")) {
                     result.add(assignment());
                 } else if (current.is("IF")) {
                     result.add(branch(depth));
+                } else if (payloadMode && current.is("CALL")) {
+                    result.add(rowProcedure());
                 } else if (payloadMode && current.is("CREATE")) {
                     result.add(createField());
                 } else if (topLevel && (payloadMode || result.isEmpty()) && current.is("DECLARE")) {
@@ -265,6 +246,14 @@ public final class EsqlMapStructParser {
 
         private Statement assignment() {
             Position position = expect("SET").position();
+            if (rowHead()) {
+                String row = rowTarget();
+                expect(Kind.EQUAL, "'='");
+                var lookup = lookup(LookupKind.ROW);
+                expect(Kind.SEMICOLON, "';'");
+                rowValues.add(row);
+                return new EsqlMapping.AssignRow(position, row, lookup);
+            }
             String symbol = localStringSymbol();
             if (symbol != null) {
                 consume();
@@ -285,27 +274,76 @@ public final class EsqlMapStructParser {
             if (target.root() != Root.OUTPUT) {
                 throw error(targetPosition, "SET target must be an OutputRoot.XMLNSC path");
             }
+            boolean valueOnly = accept("VALUE");
             expect(Kind.EQUAL, "'='");
             Value value = value();
             expect(Kind.SEMICOLON, "';'");
-            return new Assign(position, target, value);
+            return new Assign(position, target, value, valueOnly);
         }
 
         private Branch branch(int depth) {
-            Position position = expect("IF").position();
-            if (depth >= MAX_BRANCH_DEPTH) {
-                throw error(position, "maximum IF nesting depth exceeded");
-            }
-            Value left = value();
-            expect(Kind.EQUAL, "'='");
-            Value right = value();
-            expect("THEN");
-            List<Statement> whenTrue = branchBody(depth + 1);
-            List<Statement> whenFalse = accept("ELSE") ? branchBody(depth + 1) : List.of();
+            var result = branchTail(expect("IF").position(), depth);
             expect("END");
             expect("IF");
             expect(Kind.SEMICOLON, "';'");
-            return new Branch(position, left, right, whenTrue, whenFalse);
+            return result;
+        }
+
+        private Branch branchTail(Position position, int depth) {
+            if (depth >= MAX_BRANCH_DEPTH) {
+                throw error(position, "maximum IF nesting depth exceeded");
+            }
+            var condition = condition();
+            expect("THEN");
+            var yes = branchBody(depth + 1);
+            List<Statement> no = List.of();
+            if (current.is("ELSEIF")) {
+                no = List.of(branchTail(consume().position(), depth + 1));
+            } else if (accept("ELSE")) {
+                no = branchBody(depth + 1);
+            }
+            return new Branch(position, condition, yes, no);
+        }
+
+        private Operation condition() {
+            enterExpression();
+            try {
+                Operation result = conjunction();
+                while (accept("OR")) {
+                    result = new Operation(Op.OR, result, conjunction());
+                }
+                return result;
+            } finally {
+                expressionDepth--;
+            }
+        }
+
+        private Operation conjunction() {
+            Operation result = predicate();
+            while (accept("AND")) {
+                result = new Operation(Op.AND, result, predicate());
+            }
+            return result;
+        }
+
+        private Operation predicate() {
+            if (current.kind() == Kind.LPAREN) {
+                consume();
+                var nested = condition();
+                expect(Kind.RPAREN, "')'");
+                return nested;
+            }
+            if (payloadMode && current.is("EXISTS")) {
+                return new Operation(Op.EXISTS, lookup(LookupKind.EXISTS));
+            }
+            Value left = value();
+            if (accept("IS")) {
+                boolean not = accept("NOT");
+                expect("NULL");
+                return new Operation(not ? Op.IS_NOT_NULL : Op.IS_NULL, left);
+            }
+            expect(Kind.EQUAL, "'='");
+            return new Operation(Op.EQUAL, left, value());
         }
 
         private List<Statement> branchBody(int depth) {
@@ -325,37 +363,161 @@ public final class EsqlMapStructParser {
             return accept("NULL") ? new NullValue() : value();
         }
 
+        private void enterExpression() {
+            if (++expressionDepth > MAX_BRANCH_DEPTH) {
+                throw error(current.position(), "maximum expression nesting depth exceeded");
+            }
+        }
+
         private Value value() {
+            enterExpression();
+            try {
+                Value result = operand();
+                while (current.kind() == Kind.CONCAT) {
+                    consume();
+                    result = new Operation(Op.CONCAT, result, operand());
+                }
+                return result;
+            } finally {
+                expressionDepth--;
+            }
+        }
+
+        private Value operand() {
             if (current.kind() == Kind.STRING) {
                 return new Text(consume().text());
             }
-            if (payloadMode && current.is("COALESCE")) {
-                consume();
-                expect(Kind.LPAREN, "'('");
-                Value primary = payloadRead();
-                expect(Kind.COMMA, "','");
-                Text fallback = new Text(expect(Kind.STRING, "a string literal fallback").text());
-                expect(Kind.RPAREN, "')'");
-                return new Coalesce(primary, fallback);
+            if (current.kind() == Kind.NUMBER) {
+                return integer();
             }
-            return payloadRead();
-        }
-
-        private Value payloadRead() {
+            if (aliases.containsKey(current.text()) || localStringSymbol() != null || rowHead()) {
+                return scalarRead();
+            }
+            if (accept("COALESCE")) {
+                expect(Kind.LPAREN, "'('");
+                var arguments = new ArrayList<Value>();
+                arguments.add(nullableValue());
+                do {
+                    expect(Kind.COMMA, "','");
+                    arguments.add(nullableValue());
+                } while (current.kind() == Kind.COMMA);
+                expect(Kind.RPAREN, "')'");
+                return new Coalesce(arguments);
+            }
+            if (current.is("TRIM") || current.is("LENGTH") || current.is("SUBSTRING")) {
+                var function = consume();
+                expect(Kind.LPAREN, "'('");
+                var text = nullableValue();
+                Operation result;
+                if (function.is("SUBSTRING")) {
+                    expect("FROM");
+                    var start = integer();
+                    expect("FOR");
+                    result = new Operation(Op.SUBSTRING, text, start, integer());
+                } else {
+                    result = new Operation(function.is("TRIM") ? Op.TRIM : Op.LENGTH, text);
+                }
+                expect(Kind.RPAREN, "')'");
+                return result;
+            }
+            if (accept("CASE")) {
+                var choices = new ArrayList<Value>();
+                Value selector = current.is("WHEN") ? null : value();
+                do {
+                    expect("WHEN");
+                    choices.add(selector == null ? condition() : new Operation(Op.EQUAL, selector, value()));
+                    expect("THEN");
+                    choices.add(nullableValue());
+                } while (current.is("WHEN"));
+                Value result = accept("ELSE") ? nullableValue() : new NullValue();
+                expect("END");
+                for (int i = choices.size() - 2; i >= 0; i -= 2) {
+                    result = new Operation(Op.CHOICE, choices.get(i), choices.get(i + 1), result);
+                }
+                return result;
+            }
             if (payloadMode && current.is("THE")) {
-                return lookup();
+                return lookup(LookupKind.SCALAR);
             }
             return scalarRead();
         }
 
-        private Lookup lookup() {
-            Position position = expect("THE").position();
+        private Text integer() {
+            var number = expect(Kind.NUMBER, "a non-negative integer literal");
+            try {
+                return new Text(Integer.toString(Integer.parseInt(number.text())));
+            } catch (NumberFormatException e) {
+                throw error(number.position(), "integer literal out of range");
+            }
+        }
+
+        private boolean rowHead() {
+            return current.kind() == Kind.WORD && rows.contains(current.text());
+        }
+
+        private String rowTarget() {
+            String name = consume().text();
+            while (current.kind() == Kind.DOT) {
+                consume();
+                name += "." + fieldName().text();
+            }
+            return name;
+        }
+
+        private Statement rowProcedure() {
+            var position = expect("CALL").position();
+            var name = new ArrayList<String>();
+            name.add(fieldName().text());
+            while (current.kind() == Kind.DOT) {
+                consume();
+                name.add(fieldName().text());
+            }
+            expect(Kind.LPAREN, "'('");
+            var keys = new ArrayList<LookupKey>();
+            while (true) {
+                if (rowHead()) {
+                    String target = rowTarget();
+                    if (current.kind() == Kind.RPAREN && !keys.isEmpty()) {
+                        consume();
+                        expect(Kind.SEMICOLON, "';'");
+                        rowValues.add(target);
+                        return new EsqlMapping.AssignRow(position, target,
+                            new Lookup(position, name, "*", keys, LookupKind.PROCEDURE));
+                    }
+                    keys.add(new LookupKey("arg" + (keys.size() + 1), rowRead(target, position)));
+                } else {
+                    keys.add(new LookupKey("arg" + (keys.size() + 1), value()));
+                }
+                expect(Kind.COMMA, "',' before a ROW result");
+            }
+        }
+
+        private Value rowRead(String path, Position position) {
+            int dot = path.lastIndexOf('.');
+            if (dot <= 0 || !rowValues.contains(path.substring(0, dot))) {
+                throw error(position, "ROW field requires a previous row lookup: " + path);
+            }
+            return new EsqlMapping.RowRead(path.substring(0, dot), path.substring(dot + 1));
+        }
+
+        private Lookup lookup(LookupKind kind) {
+            Position position = expect(kind == LookupKind.EXISTS ? "EXISTS" : "THE").position();
             expect(Kind.LPAREN, "'('");
             expect("SELECT");
-            expect("ITEM");
-            var resultAlias = fieldName();
-            expect(Kind.DOT, "'.'");
-            String column = fieldName().text();
+            Token resultAlias = null;
+            String column = "*";
+            if (kind == LookupKind.EXISTS) {
+                if (!integer().value().equals("1")) {
+                    throw error(position, "expected EXISTS(SELECT 1 ...)");
+                }
+            } else {
+                if (kind == LookupKind.SCALAR) {
+                    expect("ITEM");
+                }
+                resultAlias = fieldName();
+                expect(Kind.DOT, "'.'");
+                column = kind == LookupKind.ROW ? expect(Kind.STAR, "'*'").text() : fieldName().text();
+            }
             expect("FROM");
             expect("Database");
             var table = new ArrayList<String>();
@@ -365,24 +527,36 @@ public final class EsqlMapStructParser {
             } while (current.kind() == Kind.DOT && table.size() < 3);
             expect("AS");
             String alias = fieldName().text();
-            if (!alias.equals(resultAlias.text())) {
-                throw error(resultAlias.position(), "SELECT ITEM must read a column of the selected table alias");
+            if (resultAlias != null && !alias.equals(resultAlias.text())) {
+                throw error(resultAlias.position(), "SELECT must read the selected table alias");
             }
             expect("WHERE");
             var keys = new ArrayList<LookupKey>();
             do {
-                Token predicateAlias = fieldName();
-                if (!alias.equals(predicateAlias.text())) {
-                    throw error(predicateAlias.position(), "Lookup predicate must use the selected table alias");
+                String keyColumn;
+                Value key;
+                if (current.text().equals(alias)) {
+                    keyColumn = column(alias);
+                    expect(Kind.EQUAL, "'='");
+                    key = value();
+                } else {
+                    key = value();
+                    expect(Kind.EQUAL, "'='");
+                    keyColumn = column(alias);
                 }
-                expect(Kind.DOT, "'.'");
-                String keyColumn = fieldName().text();
-                expect(Kind.EQUAL, "'='");
-                Value key = current.kind() == Kind.STRING ? new Text(consume().text()) : scalarRead();
                 keys.add(new LookupKey(keyColumn, key));
             } while (accept("AND"));
             expect(Kind.RPAREN, "')' after the lookup predicates");
-            return new Lookup(position, table, column, keys);
+            return new Lookup(position, table, column, keys, kind);
+        }
+
+        private String column(String alias) {
+            var predicate = fieldName();
+            if (!alias.equals(predicate.text())) {
+                throw error(predicate.position(), "Lookup predicate must use the selected table alias");
+            }
+            expect(Kind.DOT, "'.'");
+            return fieldName().text();
         }
 
         private boolean environmentHead() {
@@ -416,6 +590,10 @@ public final class EsqlMapStructParser {
         }
 
         private Value scalarRead() {
+            if (rowHead()) {
+                var position = current.position();
+                return rowRead(rowTarget(), position);
+            }
             String symbol = localStringSymbol();
             if (symbol != null) {
                 consume();
@@ -551,6 +729,14 @@ public final class EsqlMapStructParser {
             }
             char character = advance();
             return switch (character) {
+                case '*' -> new Token(Kind.STAR, "*", position);
+                case '|' -> {
+                    if (!startsWith("|")) {
+                        throw error(position, "expected concatenation operator");
+                    }
+                    advance();
+                    yield new Token(Kind.CONCAT, "||", position);
+                }
                 case '.' -> new Token(Kind.DOT, ".", position);
                 case ':' -> new Token(Kind.COLON, ":", position);
                 case '=' -> new Token(Kind.EQUAL, "=", position);
@@ -561,6 +747,13 @@ public final class EsqlMapStructParser {
                 case '\'' -> delimited(Kind.STRING, character, position);
                 case '"' -> delimited(Kind.QUOTED_NAME, character, position);
                 default -> {
+                    if (character >= '0' && character <= '9') {
+                        int start = index - 1;
+                        while (!atEnd() && Character.isDigit(source.charAt(index))) {
+                            advance();
+                        }
+                        yield new Token(Kind.NUMBER, source.substring(start, index), position);
+                    }
                     if (!wordStart(character)) {
                         throw error(position, "unsupported character '" + character + "'");
                     }

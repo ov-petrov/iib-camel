@@ -1,30 +1,5 @@
 package ru.petrovov.iib_camel.converter.esql.mapping;
 
-import java.io.File;
-import java.io.PrintWriter;
-import java.io.StringWriter;
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.Proxy;
-import java.net.URL;
-import java.net.URLClassLoader;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Properties;
-import javax.tools.DiagnosticCollector;
-import javax.tools.JavaFileObject;
-import javax.tools.ToolProvider;
-import javax.xml.XMLConstants;
-import javax.xml.namespace.QName;
-import javax.xml.transform.dom.DOMResult;
-import javax.xml.transform.dom.DOMSource;
-import javax.xml.validation.Schema;
-import javax.xml.validation.SchemaFactory;
-
 import jakarta.xml.bind.JAXBContext;
 import jakarta.xml.bind.JAXBElement;
 import org.junit.jupiter.api.Test;
@@ -37,20 +12,32 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.xml.sax.SAXException;
 import picocli.CommandLine;
-
 import ru.petrovov.iib_camel.converter.cli.EsqlMapStructCommand;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaFileObject;
+import javax.tools.ToolProvider;
+import javax.xml.XMLConstants;
+import javax.xml.namespace.QName;
+import javax.xml.transform.dom.DOMResult;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.validation.Schema;
+import javax.xml.validation.SchemaFactory;
+import java.io.File;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.*;
 import static ru.petrovov.iib_camel.converter.esql.mapping.SoapMappingContractTest.SOAP;
-import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.assertXml;
-import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.child;
-import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.fixture;
-import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.fixtureText;
-import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.matches;
-import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.parseXml;
+import static ru.petrovov.iib_camel.converter.esql.mapping.XmlMappingContract.*;
 
 class EsqlXsdMapStructEndToEndTest {
 
@@ -101,6 +88,22 @@ class EsqlXsdMapStructEndToEndTest {
         var result = generate(generation);
         assertEquals(0, result.exitCode(), result.diagnostics());
         assertGeneratedMapping(generation, "plain", false, "featured", "standard");
+    }
+
+    @Test
+    void mapsNestedPropertiesAndConditionalBranchesWithoutImplicitCopies() throws Exception {
+        var generation = stage("nested");
+        var result = generate(generation);
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var mapper = Files.readString(generation.output().resolve("esql/generated/EsqlMapper.java"));
+        assertTrue(mapper.contains("Mapping(target = \"meta.key\", source = \"info.code\")"), mapper);
+        assertTrue(mapper.contains("Mapping(target = \"meta.label\", source = \"info.title\")"), mapper);
+        assertTrue(mapper.contains("Named(\"mapMetaCaption\")"), mapper);
+        assertTrue(mapper.contains("qualifiedByName = \"mapMetaCaption\""), mapper);
+        assertTrue(mapper.contains("constant = \"exhibit\""), mapper);
+        assertTrue(mapper.contains("qualifiedByName"), mapper);
+        assertFalse(mapper.contains("state.value"), mapper);
+        assertGeneratedMapping(generation, "nested", false, "featured", "standard", "absent", "empty");
     }
 
     @Test
@@ -664,7 +667,7 @@ class EsqlXsdMapStructEndToEndTest {
                         RETURN TRUE;
                     END;
                 END MODULE;
-                CREATE FUNCTION ResolveCaption() RETURNS CHARACTER RETURN 'computed';
+            CREATE FUNCTION ResolveCaption() RETURNS CHARACTER RETURN Unsupported('computed');
                 """, cardSchema(), summarySchema());
 
         var report = assertReportOnly(generation);
@@ -1183,7 +1186,7 @@ class EsqlXsdMapStructEndToEndTest {
                   DECLARE dst REFERENCE TO OutputRoot.XMLNSC.Card;
                   SET dst.Info.ArtPiece.DisplayInfo.DisplayName =
                       src."Art-Piece"."Display-Info"."Display-Name";
-                  SET dst.Info.ArtPiece.DisplayInfo.Note = COALESCE(src."Art-Piece"."Display-Info".Note, 'draft', 'other');
+                  SET dst.Info.ArtPiece.DisplayInfo.Note = COALESCE(src."Art-Piece"."Display-Info".Note, LOWER('draft'));
                   SET dst.Info.ArtPiece.DisplayInfo.FrameCode =
                       src."Art-Piece"."Display-Info"."Frame-Code";
                   RETURN TRUE;
@@ -1258,7 +1261,7 @@ class EsqlXsdMapStructEndToEndTest {
         assertTrue(java.contains("// TODO ESQL 6:3 [SET]"), java);
     }
 
-    private void assertDraftXml(Generation generation, QName source, QName targetName, Example... examples)
+    void assertDraftXml(Generation generation, QName source, QName targetName, Example... examples)
             throws Exception {
         try (var loader = compile(generation.output())) {
             var inputType = loader.loadClass("esql.generated.source." + source.getLocalPart());
@@ -1332,7 +1335,7 @@ class EsqlXsdMapStructEndToEndTest {
         }
     }
 
-    private static Example example(String input, String expected) throws Exception {
+    static Example example(String input, String expected) throws Exception {
         return new Example(parseXml(input), parseXml(expected), Map.of());
     }
 
@@ -1350,7 +1353,7 @@ class EsqlXsdMapStructEndToEndTest {
                 fixtureText(profile + "/source.xsd"), fixtureText(profile + "/target.xsd"));
     }
 
-    private Generation stageSources(String esql, String source, String target) throws Exception {
+    Generation stageSources(String esql, String source, String target) throws Exception {
         return new Generation(
                 Files.writeString(temporary.resolve("source.esql"), esql),
                 Files.writeString(temporary.resolve("source.xsd"), source),
@@ -1358,7 +1361,7 @@ class EsqlXsdMapStructEndToEndTest {
                 temporary.resolve("generated"));
     }
 
-    private static Result generate(Generation generation, String... options) {
+    static Result generate(Generation generation, String... options) {
         var arguments = new ArrayList<>(List.of("--input", generation.esql().toString(),
                 "--source-xsd", generation.source().toString(), "--target-xsd", generation.target().toString(),
                 "--output", generation.output().toString()));
@@ -1381,12 +1384,12 @@ class EsqlXsdMapStructEndToEndTest {
         assertGeneratedMapping(generation, soap, examples);
     }
 
-    private void assertGeneratedMapping(Generation generation, boolean soap, List<Example> examples)
+    void assertGeneratedMapping(Generation generation, boolean soap, List<Example> examples)
             throws Exception {
         assertGeneratedMapping(generation, soap, examples, null);
     }
 
-    private void assertGeneratedMapping(Generation generation, boolean soap, List<Example> examples,
+    void assertGeneratedMapping(Generation generation, boolean soap, List<Example> examples,
                                         InvocationHandler repository) throws Exception {
         var manifest = new Properties();
         try (var reader = Files.newBufferedReader(generation.output().resolve("mapping.properties"))) {
@@ -1494,12 +1497,12 @@ class EsqlXsdMapStructEndToEndTest {
         return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
     }
 
-    private record Example(Document input, Document expected, Map<String, String> environment) {
+    record Example(Document input, Document expected, Map<String, String> environment) {
     }
 
-    private record Generation(Path esql, Path source, Path target, Path output) {
+    record Generation(Path esql, Path source, Path target, Path output) {
     }
 
-    private record Result(int exitCode, String diagnostics) {
+    record Result(int exitCode, String diagnostics) {
     }
 }

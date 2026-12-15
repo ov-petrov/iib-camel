@@ -1,31 +1,8 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.*;
 
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.AssignString;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.DeclareString;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentPath;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.NullValue;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Variable;
+import java.util.*;
 
 final class EsqlLookupTrace {
 
@@ -147,6 +124,8 @@ final class EsqlLookupTrace {
                             && startsWith(target.segments(), assign.target().segments()));
                     state.output.put(assign.target(), value);
                 }
+                case EsqlMapping.AssignRow assign -> state.locals.put(assign.symbol(),
+                    value(assign.lookup(), state).guardedBy(guards));
                 case DeclareString declaration -> state.locals.put(declaration.symbol(),
                         value(declaration.initial(), state).guardedBy(guards));
                 case AssignString assign -> state.locals.put(assign.symbol(),
@@ -159,7 +138,7 @@ final class EsqlLookupTrace {
                     }
                 }
                 case Branch branch -> {
-                    var accessed = value(branch.left(), state).merge(value(branch.right(), state)).all();
+                    var accessed = value(branch.condition(), state).all();
                     accessed.forEach(lookup -> use(lookup, EsqlLookupPlan.UseKind.IF, "", branch.position()));
                     var branchGuards = union(guards, accessed);
                     var onTrue = walk(branch.whenTrue(), state.copy(), branchGuards);
@@ -205,7 +184,11 @@ final class EsqlLookupTrace {
                 }
                 yield new Origin(Set.of(lookup), keyOrigins);
             }
-            case Coalesce coalesce -> value(coalesce.primary(), state);
+            case EsqlMapping.RowRead row -> state.locals.getOrDefault(row.symbol(), EMPTY);
+            case EsqlMapping.Operation operation -> operation.arguments().stream()
+                .map(argument -> value(argument, state)).reduce(EMPTY, Origin::merge);
+            case Coalesce coalesce -> coalesce.arguments().stream()
+                .map(argument -> value(argument, state)).reduce(EMPTY, Origin::merge);
             case Read read -> read.path().root() == Root.OUTPUT
                     ? state.output.getOrDefault(read.path(), EMPTY) : EMPTY;
             case Variable variable -> state.locals.getOrDefault(variable.symbol(), EMPTY);

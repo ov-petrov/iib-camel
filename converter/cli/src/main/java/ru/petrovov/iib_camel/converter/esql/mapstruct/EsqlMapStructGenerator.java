@@ -1,20 +1,12 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
-import java.util.List;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.*;
 
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Path;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
+import java.util.List;
 
 public final class EsqlMapStructGenerator {
 
+    private final EsqlStringJava strings = new EsqlStringJava();
     private final EsqlMapStructBindings bindings;
     private final StringBuilder source = new StringBuilder();
 
@@ -40,9 +32,7 @@ public final class EsqlMapStructGenerator {
         statements(program.statements(), "        ");
         source.append("        return materialize(state);\n")
                 .append("    }\n\n")
-                .append("    private static boolean sqlEquals(java.lang.String left, java.lang.String right) {\n")
-                .append("        return left != null && left.equals(right);\n")
-                .append("    }\n\n");
+            .append(strings.usedHelpers());
 
         for (String property : properties) {
             source.append("    @org.mapstruct.Mapping(target = \"").append(property)
@@ -61,6 +51,7 @@ public final class EsqlMapStructGenerator {
         for (Statement statement : statements) {
             var position = statement.position();
             switch (statement) {
+                case EsqlMapping.AssignRow row -> throw error(position, "ROW requires XSD split-flow mode");
                 case EsqlMapping.DeclareString declaration ->
                         throw error(position, "CHARACTER requires XSD split-flow mode");
                 case EsqlMapping.AssignString assign ->
@@ -72,9 +63,7 @@ public final class EsqlMapStructGenerator {
                         .append(output(assign.target(), position)).append(" = ")
                         .append(expression(assign.value(), position)).append(";\n");
                 case Branch branch -> {
-                    source.append(indent).append("if (sqlEquals(")
-                            .append(expression(branch.left(), position)).append(", ")
-                            .append(expression(branch.right(), position)).append(")) {\n");
+                    source.append(indent).append("if (").append(expression(branch.condition(), position)).append(") {\n");
                     statements(branch.whenTrue(), indent + "    ");
                     if (!branch.whenFalse().isEmpty()) {
                         source.append(indent).append("} else {\n");
@@ -88,7 +77,12 @@ public final class EsqlMapStructGenerator {
 
     private String expression(Value value, Position position) {
         return switch (value) {
+            case EsqlMapping.Operation operation ->
+                strings.render(operation, argument -> expression(argument, position));
+            case EsqlMapping.NullValue ignored -> "(java.lang.String) null";
             case Text text -> literal(text.value());
+            case EsqlMapping.Coalesce coalesce -> EsqlFieldMappings.coalesce(coalesce,
+                argument -> expression(argument, position));
             case Read read -> read.path().root() == Root.OUTPUT
                     ? output(read.path(), position)
                     : "input." + binding(read.path(), position) + "()";

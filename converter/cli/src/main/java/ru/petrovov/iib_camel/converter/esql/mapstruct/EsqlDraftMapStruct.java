@@ -1,29 +1,18 @@
 package ru.petrovov.iib_camel.converter.esql.mapstruct;
 
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlDraftPlanner.Region;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.*;
+import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel;
+import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.Field;
+import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.Model;
+
+import javax.lang.model.SourceVersion;
+import javax.xml.namespace.QName;
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import javax.lang.model.SourceVersion;
-import javax.xml.namespace.QName;
-
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlDraftPlanner.Region;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
-import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
-import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel;
-import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.Field;
-import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.Model;
+import java.util.*;
 
 public final class EsqlDraftMapStruct {
 
@@ -44,14 +33,16 @@ public final class EsqlDraftMapStruct {
     private final Model output;
     private boolean inferredNamespaces;
     private final Map<EsqlMapping.Path, Field> resolved = new LinkedHashMap<>();
-    private final Map<Field, String> readers = new LinkedHashMap<>();
-    private final Map<Field, String> writers = new LinkedHashMap<>();
+    private final EsqlFieldMappings mappings;
+    private final StringBuilder mappingMethods = new StringBuilder();
+    private int blockNumber;
 
     private EsqlDraftMapStruct(String packageName, String mapper, Model input, Model output) {
         this.packageName = packageName;
         this.mapper = mapper;
         this.input = input;
         this.output = output;
+        mappings = new EsqlFieldMappings(input.javaType(), path -> EsqlXsdMapStructGenerator.Field.from(field(path)));
     }
 
     public static Summary generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
@@ -140,8 +131,7 @@ public final class EsqlDraftMapStruct {
                 }
             }
             case Branch branch -> {
-                checkString(branch.left());
-                checkString(branch.right());
+                checkString(branch.condition());
                 branch.whenTrue().forEach(this::check);
                 branch.whenFalse().forEach(this::check);
             }
@@ -152,12 +142,15 @@ public final class EsqlDraftMapStruct {
     private void checkString(Value value) {
         switch (value) {
             case Text ignored -> { }
+            case EsqlMapping.NullValue ignored -> {
+            }
+            case EsqlMapping.Operation operation -> operation.arguments().forEach(this::checkString);
             case Read read -> {
                 if (!STRING.equals(valueType(field(read.path())))) {
                     throw new UnboundField("Only text fields are supported in draft comparisons and COALESCE.");
                 }
             }
-            case Coalesce coalesce -> checkString(coalesce.primary());
+            case Coalesce coalesce -> coalesce.arguments().forEach(this::checkString);
             default -> throw new UnboundField("Review this expression before binding the XML fields.");
         }
     }
@@ -252,8 +245,7 @@ public final class EsqlDraftMapStruct {
     }
 
     private String render(List<Region> regions) {
-        var source = new StringBuilder("package ").append(packageName).append(";\n\n")
-                .append("@org.mapstruct.Mapper\npublic abstract class ").append(mapper).append(" {\n");
+        var source = new StringBuilder();
         var hooks = new StringBuilder();
         int n = 0;
         int phaseNumber = 0;
@@ -261,21 +253,113 @@ public final class EsqlDraftMapStruct {
             String name = ++phaseNumber == 1 ? "mapDraft" : "mapDraftPhase" + phaseNumber;
             source.append("    public final ").append(output.javaType()).append(' ').append(name).append('(')
                     .append(input.javaType()).append(" input) {\n")
-                    .append("        java.util.Objects.requireNonNull(input, \"input\");\n")
-                    .append("        var target = new ").append(output.javaType()).append("();\n");
+                .append("        java.util.Objects.requireNonNull(input, \"input\");\n");
+            var block = new ArrayList<Statement>();
+            boolean updating = false;
             for (var region : phase) {
                 if (region.manual()) {
+                    emitBlock(block, source, updating, "        ");
+                    block.clear();
                     emitHook(region, ++n, source, hooks);
+                    updating = true;
                 } else {
-                    statements(region.statements(), source, "        ");
+                    block.addAll(region.statements());
                 }
             }
+            emitBlock(block, source, updating, "        ");
             source.append("        return target;\n    }\n");
         }
-        source.append(hooks);
-        readers.forEach((field, method) -> reader(field, method, source));
-        writers.forEach((field, method) -> writer(field, method, source));
-        return source.append("}\n").toString();
+        source.append(mappingMethods).append(mappings.methods()).append(hooks);
+        return mappings.mapper(packageName, mapper, source);
+    }
+
+    private void emitBlock(List<Statement> block, StringBuilder source, boolean updating, String indent) {
+        int start = 0;
+        for (int i = 0; i < block.size(); i++) {
+            if (block.get(i) instanceof Branch branch && needsGuard(branch, updating)) {
+                emitFields(block.subList(start, i), source, updating, indent);
+                source.append(indent).append("if (").append(mappings.condition(branch, null)).append(") {\n");
+                emitBlock(branch.whenTrue(), source, true, indent + "    ");
+                if (!branch.whenFalse().isEmpty()) {
+                    source.append(indent).append("} else {\n");
+                    emitBlock(branch.whenFalse(), source, true, indent + "    ");
+                }
+                source.append(indent).append("}\n");
+                start = i + 1;
+                updating = true;
+            }
+        }
+        emitFields(block.subList(start, block.size()), source, updating, indent);
+    }
+
+    private void emitFields(List<Statement> block, StringBuilder source, boolean updating, String indent) {
+        var groups = mappings.group(block);
+        if (groups.isEmpty()) {
+            if (!updating) {
+                source.append(indent).append("var target = new ").append(output.javaType()).append("();\n");
+            }
+            return;
+        }
+        var tree = new EsqlOutputTree();
+        groups.keySet().forEach(tree::add);
+        String method = ++blockNumber == 1 ? "mapFields" : "mapFields" + blockNumber;
+        boolean preserveParents = updating && groups.entrySet().stream().anyMatch(entry ->
+            entry.getKey().steps().size() > 1 && nullableParent(entry.getValue()));
+        mappingMethods.append("\n    @BeanMapping(ignoreByDefault = true");
+        if (preserveParents) {
+            mappingMethods.append(", nullValuePropertyMappingStrategy = org.mapstruct.NullValuePropertyMappingStrategy.IGNORE");
+        }
+        mappingMethods.append(")\n");
+        groups.forEach((field, rules) -> {
+            mappings.append(mappingMethods, field, rules, false, preserveParents);
+            if (preserveParents && field.steps().size() > 1 && nullableParent(rules)) {
+                clearPrevious(field, source, indent);
+            }
+        });
+        mappingMethods.append("    protected abstract ");
+        if (updating) {
+            mappingMethods.append("void ").append(method).append("(")
+                .append(input.javaType()).append(" input, @MappingTarget ").append(output.javaType())
+                .append(" target);\n");
+            tree.update(source, indent, method);
+        } else {
+            mappingMethods.append(output.javaType()).append(" ").append(method)
+                .append("(").append(input.javaType()).append(" input);\n");
+            source.append(indent).append("var target = ").append(method).append("(input);\n")
+                .append(tree.cleanup());
+        }
+    }
+
+    private boolean nullableParent(List<Statement> rules) {
+        return rules.getLast() instanceof Assign assign && assign.value() instanceof Read read
+            && !EsqlFieldMappings.requiredParents(EsqlXsdMapStructGenerator.Field.from(field(read.path())));
+    }
+
+    private static void clearPrevious(EsqlXsdMapStructGenerator.Field field, StringBuilder source, String indent) {
+        var checks = new ArrayList<String>();
+        var path = "target";
+        for (var parent : field.steps().subList(0, field.steps().size() - 1)) {
+            path += "." + parent.getter() + "()";
+            checks.add(path + " != null");
+        }
+        source.append(indent).append("if (").append(String.join(" && ", checks)).append(") {\n")
+            .append(indent).append("    ").append(path).append(".").append(field.steps().getLast().setter())
+            .append("(null);\n").append(indent).append("}\n");
+    }
+
+    private boolean needsGuard(Branch branch, boolean updating) {
+        for (var group : mappings.group(List.of(branch)).entrySet()) {
+            boolean primitive = BOXED.containsKey(group.getKey().steps().getLast().javaType());
+            if ((updating || primitive) && !alwaysAssigned(group.getValue())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean alwaysAssigned(List<Statement> rules) {
+        return rules.stream().anyMatch(rule -> rule instanceof Assign
+            || rule instanceof Branch branch && alwaysAssigned(branch.whenTrue()) && alwaysAssigned(branch.whenFalse()));
     }
 
     private void emitHook(Region region, int n, StringBuilder source, StringBuilder hooks) {
@@ -298,80 +382,6 @@ public final class EsqlDraftMapStruct {
                     .append(region.construct()).append("]: Return false if the original branch exits here.\n")
                     .append("        return true;\n    }\n");
         }
-    }
-
-    private void statements(List<Statement> statements, StringBuilder source, String indent) {
-        for (var statement : statements) {
-            switch (statement) {
-                case Assign assign -> {
-                    var field = field(assign.target());
-                    String method = writers.computeIfAbsent(field, ignored -> "write" + writers.size());
-                    source.append(indent).append(method).append("(target, ").append(expression(assign.value()))
-                            .append(");\n");
-                }
-                case Branch branch -> {
-                    source.append(indent).append("if (java.util.Optional.ofNullable(")
-                            .append(expression(branch.left())).append(").filter(value -> value.equals(")
-                            .append(expression(branch.right())).append(")).isPresent()) {\n");
-                    statements(branch.whenTrue(), source, indent + "    ");
-                    if (!branch.whenFalse().isEmpty()) {
-                        source.append(indent).append("} else {\n");
-                        statements(branch.whenFalse(), source, indent + "    ");
-                    }
-                    source.append(indent).append("}\n");
-                }
-                default -> throw new IllegalStateException("Non-draft statement");
-            }
-        }
-    }
-
-    private String expression(Value value) {
-        return switch (value) {
-            case Text text -> EsqlEnvironmentJava.stringLiteral(text.value());
-            case Read read -> readers.computeIfAbsent(field(read.path()), ignored -> "read" + readers.size())
-                    + "(input)";
-            case Coalesce coalesce -> "java.util.Objects.requireNonNullElse(" + expression(coalesce.primary())
-                    + ", " + expression(coalesce.fallback()) + ")";
-            default -> throw new IllegalStateException("Non-draft expression");
-        };
-    }
-
-    private void reader(Field field, String name, StringBuilder source) {
-        source.append("\n    private static ").append(valueType(field)).append(' ').append(name).append('(')
-                .append(input.javaType()).append(" root) {\n");
-        String parent = "root";
-        for (int i = 0; i < field.steps().size() - 1; i++) {
-            var step = field.steps().get(i);
-            String current = "node" + i;
-            source.append("        var ").append(current).append(" = ").append(parent).append('.')
-                    .append(step.getter()).append("();\n        if (").append(current).append(" == null) {\n")
-                    .append("            return null;\n        }\n");
-            parent = current;
-        }
-        source.append("        return ").append(parent).append('.').append(field.steps().getLast().getter())
-                .append("();\n    }\n");
-    }
-
-    private void writer(Field field, String name, StringBuilder source) {
-        source.append("\n    private static void ").append(name).append('(').append(output.javaType())
-                .append(" root, ").append(valueType(field)).append(" value) {\n");
-        if (primitive(field)) {
-            source.append("        if (value == null) {\n            return;\n        }\n");
-        }
-        String parent = "root";
-        for (int i = 0; i < field.steps().size() - 1; i++) {
-            var step = field.steps().get(i);
-            String current = "node" + i;
-            source.append("        var ").append(current).append(" = ").append(parent).append('.')
-                    .append(step.getter()).append("();\n        if (").append(current).append(" == null) {\n")
-                    .append("            if (value == null) {\n                return;\n            }\n")
-                    .append("            ").append(current).append(" = new ").append(step.javaType())
-                    .append("();\n            ").append(parent).append('.').append(step.setter()).append('(')
-                    .append(current).append(");\n        }\n");
-            parent = current;
-        }
-        source.append("        ").append(parent).append('.').append(field.steps().getLast().setter())
-                .append("(value);\n    }\n");
     }
 
     private static int countAssignments(Statement statement) {
