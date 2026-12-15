@@ -105,6 +105,7 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
         try {
             var bundle = staging.resolve("result");
             String failure = null;
+            String compilerFailure = null;
             EsqlLookupPlan lookups = null;
             if (projection.payload() == null) {
                 failure = "Нельзя выделить один XML-маппинг. Смотрите причины и позиции в отчёте.";
@@ -112,8 +113,9 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
                 try {
                     boolean collectionMapping = iterative && EsqlIterationProfile.applies(projection.payload());
                     lookups = generateFromSchemas(projection.payload(), bundle, true, collectionMapping);
-                } catch (IllegalArgumentException e) {
+                } catch (IllegalArgumentException | IOException e) {
                     failure = e.getMessage() == null ? "Ошибка анализа XML-маппинга" : e.getMessage();
+                    compilerFailure = failure;
                 }
             }
             if (failure != null) {
@@ -124,10 +126,14 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
                 reportEvents = java.util.stream.Stream.concat(
                         standard.events().stream().filter(event -> !"UNSAFE".equals(event.kind())),
                         projection.events().stream().filter(event -> "UNSAFE".equals(event.kind())
-                                || "CALL".equals(event.kind()) || "ROUTINE_CALL".equals(event.kind())))
+                                || "CALL".equals(event.kind()) || "ROUTINE_CALL".equals(event.kind())
+                                || "FALLTHROUGH".equals(event.kind()) || event.kind().startsWith("DB_")
+                                || "STRUCTURE_CANDIDATE".equals(event.kind())))
                         .distinct().toList();
             }
             Files.writeString(bundle.resolve("flow-report.md"), EsqlFlowReport.render(reportEvents, failure, lookups));
+            Files.writeString(bundle.resolve("flow-diagnostics.md"),
+                    EsqlMappingDiagnostics.render(esql, reportEvents, failure == null, compilerFailure));
             Files.move(bundle, target);
             spec.commandLine().getOut().println(output);
             if (failure != null) {

@@ -422,6 +422,7 @@ public final class EsqlFlowProjection {
 
     private List<String> branch(List<String> guards, int depth) {
         int start = index;
+        int firstBranchEvent = events.size();
         int previousWrites = writes;
         int previousEffects = environmentEffects;
         int previousLocals = localEffects;
@@ -465,7 +466,13 @@ public final class EsqlFlowProjection {
             erase(start, alternate);
             erase(end, index);
         } else if (returns) {
-            reject(start, "Abrupt exit in a payload branch requires separate routing", guards);
+            var exits = events.subList(firstBranchEvent, events.size()).stream()
+                    .filter(event -> "RETURN".equals(event.kind()) || "EXCEPTION".equals(event.kind()))
+                    .map(event -> event.kind() + " " + event.line() + ":" + event.column())
+                    .distinct().toList();
+            event("UNSAFE", start, "Abrupt exit in a payload branch requires separate routing", guards,
+                    exits.isEmpty() ? "" : "Выходы в этой ветке: " + String.join(", ", exits) + ".");
+            unsafe = true;
         }
         if (!returns) {
             return guards;

@@ -1056,7 +1056,7 @@ class EsqlXsdMapStructEndToEndTest {
         var result = generate(generation, "--split-flow");
         assertEquals(2, result.exitCode(), result.diagnostics());
         try (var files = Files.list(generation.output())) {
-            assertEquals(List.of("flow-report.md"), files.map(file -> file.getFileName().toString()).toList());
+            assertEquals(List.of("flow-diagnostics.md", "flow-report.md"), files.map(file -> file.getFileName().toString()).sorted().toList());
         }
         return Files.readString(generation.output().resolve("flow-report.md"));
     }

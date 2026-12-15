@@ -67,7 +67,7 @@ class EsqlRepeatReportTest {
         assertEquals(2, status, messages::toString);
         var reportFile = output.resolve("flow-report.md");
         try (var files = Files.list(output)) {
-            assertEquals(List.of(reportFile), files.toList());
+            assertEquals(List.of(output.resolve("flow-diagnostics.md"), reportFile), files.sorted().toList());
         }
         var report = Files.readString(reportFile);
         assertTrue(report.contains("Маппер не сгенерирован."), report);

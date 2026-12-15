@@ -54,7 +54,7 @@ class EsqlRecoveryTest {
                 "--target-xsd", schema.toString(), "--output", output.toString(), "--split-flow"),
                 diagnostics.toString());
         try (var files = Files.list(output)) {
-            assertEquals(List.of("flow-report.md"), files.map(f -> f.getFileName().toString()).toList());
+            assertEquals(List.of("flow-diagnostics.md", "flow-report.md"), files.map(f -> f.getFileName().toString()).sorted().toList());
         }
         var report = Files.readString(output.resolve("flow-report.md"));
         for (String location : List.of("3:3", "4:5", "5:5", "9:3")) {
@@ -131,6 +131,96 @@ class EsqlRecoveryTest {
         assertNotNull(result.payload());
         assertEquals(1, EsqlMapStructParser.parse(result.payload()).statements().size());
         assertTrue(structures(result).isEmpty());
+    }
+
+    @Test
+    void shortReportKeepsCandidateLocationsWithoutCopyingIdentifiersOrSecrets(@TempDir Path temp) throws Exception {
+        var source = MODULE.formatted("""
+                  unsupported: LOOP
+                    LEAVE unsupported;
+                  END LOOP unsupported;
+                  DECLARE ScratchSensitive ROW;
+                  SET ScratchSensitive.Rows[] = SELECT T.Value FROM Database.InternalExample AS T
+                    WHERE T.Code = 'fixture-secret';
+                  SET OutputRoot.XMLNSC.Document.Local VALUE = SUBSTRING('fixture-secret' FROM 2);
+                  SET OutputRoot.XMLNSC.Document.Items[1].Local = 'DECLARE QuotedDecoy ROW;';
+                  -- SELECT T.Value FROM Database.CommentDecoy AS T;
+                  SET OutputRoot.XMLNSC.Document.Items[2].Local = 'test';
+                """.stripTrailing());
+        var shortReport = shortReport(temp, source, 2);
+        assertTrue(shortReport.contains("## Блокирует генерацию"), shortReport);
+        assertTrue(shortReport.contains("## Кандидаты на проверку"), shortReport);
+        for (String label : List.of("Локальная ROW", "SELECT из БД", "SET … VALUE", "Строковая функция",
+                "Запись по индексу")) {
+            assertTrue(shortReport.contains(label), shortReport);
+        }
+        assertTrue(shortReport.contains("10:3, 12:3"), shortReport);
+        for (String marker : List.of("ScratchSensitive", "InternalExample", "fixture-secret", "OutputRoot",
+                "QuotedDecoy", "CommentDecoy", "unsupported")) {
+            assertFalse(shortReport.contains(marker), shortReport);
+        }
+        var full = Files.readString(temp.resolve("generated/flow-report.md"));
+        assertTrue(full.contains("fixture-secret") && full.contains("[flow-diagnostics.md]"), full);
+    }
+
+    @Test
+    void linksTheUnsafeIfAndItsActualReturnWithoutRepeatingItsCondition(@TempDir Path temp) throws Exception {
+        var report = shortReport(temp, MODULE.formatted("""
+                  IF InputRoot.XMLNSC.Document.Id = 'private-guard' THEN
+                    SET OutputRoot.XMLNSC.Document.Id = 'first';
+                    RETURN TRUE;
+                  END IF;
+                  SET OutputRoot.XMLNSC.Document.Id = 'last';
+                """.stripTrailing()), 2);
+
+        assertTrue(report.contains("Досрочный выход в ветке** · 3:3"), report);
+        assertTrue(report.contains("Связанные позиции выхода из ветки: 5:5"), report);
+        assertFalse(report.contains("private-guard"), report);
+    }
+
+    @Test
+    void partialLexingDoesNotClaimToSeePastABrokenLiteral(@TempDir Path temp) throws Exception {
+        var report = shortReport(temp, MODULE.formatted("""
+                  DECLARE known ROW;
+                  SET OutputRoot.XMLNSC.Document.Id = 'unclosed
+                  SET anything = SELECT T.Value FROM Database.Unseen AS T;
+                """.stripTrailing()), 2);
+
+        assertTrue(report.contains("Чтение ESQL** · 4:"), report);
+        assertTrue(report.contains("Локальная ROW** · 3:3"), report);
+        assertFalse(report.contains("SELECT из БД"), report);
+    }
+
+    @Test
+    void successfulRunDoesNotReportSupportedConstructsAsUnimplemented(@TempDir Path temp) throws Exception {
+        var report = shortReport(temp, MODULE.formatted("""
+                  DECLARE valueFromInput CHARACTER InputRoot.XMLNSC.Document.Id;
+                  CALL DoWork();
+                  SET OutputRoot.XMLNSC.Document.Id = valueFromInput;
+                """.stripTrailing()), 0);
+        assertTrue(report.contains("Маппер: **сгенерирован**"), report);
+        assertTrue(report.contains("## Вне автоматического переноса"), report);
+        assertFalse(report.contains("DoWork"), report);
+        assertFalse(report.contains("## Кандидаты на проверку"), report);
+        assertFalse(report.contains("## Блокирует генерацию"), report);
+    }
+
+    private static String shortReport(Path temp, String source, int expectedExit) throws Exception {
+        var esql = Files.writeString(temp.resolve("input.esql"), source);
+        var schema = Files.writeString(temp.resolve("document.xsd"), """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="Document"><xs:complexType><xs:sequence>
+                    <xs:element name="Id" type="xs:string" minOccurs="0"/>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """);
+        var output = temp.resolve("generated");
+        var errors = new StringWriter();
+        var command = new CommandLine(new EsqlMapStructCommand())
+                .setErr(new PrintWriter(errors)).setOut(new PrintWriter(errors));
+        assertEquals(expectedExit, command.execute("--input", esql.toString(), "--source-xsd", schema.toString(),
+                "--target-xsd", schema.toString(), "--output", output.toString(), "--split-flow"), errors.toString());
+        return Files.readString(output.resolve("flow-diagnostics.md"));
     }
 
     private static List<String> structures(EsqlFlowProjection.Result result) {
