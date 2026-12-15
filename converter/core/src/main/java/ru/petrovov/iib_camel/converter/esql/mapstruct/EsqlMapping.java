@@ -30,11 +30,18 @@ public final class EsqlMapping {
         }
     }
 
-    public sealed interface Statement permits Assign, Branch, EnvironmentBind, EnvironmentCreate, EnvironmentAssign {
+    public sealed interface Statement permits Assign, Branch, EnvironmentBind, EnvironmentCreate, EnvironmentAssign,
+            DeclareString, AssignString {
         Position position();
     }
 
     public record Assign(Position position, Path target, Value value) implements Statement {
+    }
+
+    public record DeclareString(Position position, String symbol, Value initial) implements Statement {
+    }
+
+    public record AssignString(Position position, String symbol, Value value) implements Statement {
     }
 
     public record EnvironmentPath(String alias, List<String> segments) {
@@ -60,13 +67,16 @@ public final class EsqlMapping {
         }
     }
 
-    public sealed interface Value permits Text, Read, EnvironmentRead, Coalesce, Lookup, NullValue {
+    public sealed interface Value permits Text, Read, EnvironmentRead, Coalesce, Lookup, NullValue, Variable {
     }
 
     public record Text(String value) implements Value {
     }
 
     public record Read(Path path) implements Value {
+    }
+
+    public record Variable(String symbol) implements Value {
     }
 
     public record NullValue() implements Value {

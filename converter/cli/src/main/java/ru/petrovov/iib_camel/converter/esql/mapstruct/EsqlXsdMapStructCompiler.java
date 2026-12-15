@@ -17,8 +17,10 @@ import javax.lang.model.SourceVersion;
 import javax.xml.namespace.QName;
 
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.AssignString;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.DeclareString;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
@@ -32,6 +34,7 @@ import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Variable;
 import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel;
 import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel.Model;
 
@@ -307,6 +310,7 @@ public final class EsqlXsdMapStructCompiler {
         private final boolean payloadMode;
         private final Set<String> environmentKeys = new LinkedHashSet<>();
         private EnvironmentFacts environment = new EnvironmentFacts();
+        private Map<String, Boolean> characterLocals = new HashMap<>();
         private final Map<Assign, XsdSubtreeCopy> copies = new HashMap<>();
         private final Map<EsqlMapping.Path, EsqlXsdMapStructGenerator.Field> inputs = new HashMap<>();
         private final Map<EsqlMapping.Path, EsqlXsdMapStructGenerator.Field> outputs = new HashMap<>();
@@ -320,6 +324,7 @@ public final class EsqlXsdMapStructCompiler {
 
         void check(List<Statement> statements, Set<List<QName>> assigned,
                    Set<EsqlMapping.Path> knownInputValues) {
+            var outerLocals = Set.copyOf(characterLocals.keySet());
             for (var statement : statements) {
                 if (statement instanceof Assign assign) {
                     if (payloadMode && assign.value() instanceof Read read && read.path().root() == Root.INPUT
@@ -328,6 +333,16 @@ public final class EsqlXsdMapStructCompiler {
                     } else {
                         checkScalar(assign, assigned, knownInputValues);
                     }
+                } else if (statement instanceof DeclareString declaration) {
+                    if (characterLocals.containsKey(declaration.symbol())) {
+                        throw error(declaration.position(), "Duplicate CHARACTER local: " + declaration.symbol());
+                    }
+                    boolean present = read(declaration.initial(), declaration.position(), knownInputValues, assigned);
+                    characterLocals.put(declaration.symbol(), present);
+                } else if (statement instanceof AssignString assign) {
+                    characterLocal(assign.symbol(), assign.position());
+                    boolean present = read(assign.value(), assign.position(), knownInputValues, assigned);
+                    characterLocals.put(assign.symbol(), present);
                 } else if (statement instanceof EnvironmentBind bind) {
                     environment.bind(bind.alias(), bind.path(), bind.position(), environmentKeys);
                 } else if (statement instanceof EnvironmentCreate create) {
@@ -348,17 +363,38 @@ public final class EsqlXsdMapStructCompiler {
                     addRead(branch.left(), thenValues);
                     addRead(branch.right(), thenValues);
                     var otherwise = environment.copy();
+                    var otherwiseLocals = new HashMap<>(characterLocals);
+                    assumeNonNullLocal(branch.left());
+                    assumeNonNullLocal(branch.right());
                     environment.refine(branch.left(), branch.position());
                     environment.refine(branch.right(), branch.position());
                     check(branch.whenTrue(), whenTrue, thenValues);
                     var onMatch = environment;
+                    var onMatchLocals = characterLocals;
                     environment = otherwise;
+                    characterLocals = otherwiseLocals;
                     check(branch.whenFalse(), whenFalse, knownInputValues);
                     environment.merge(onMatch, branch.position());
+                    characterLocals.replaceAll((symbol, present) -> present && onMatchLocals.get(symbol));
                     whenTrue.retainAll(whenFalse);
                     assigned.clear();
                     assigned.addAll(whenTrue);
                 }
+            }
+            characterLocals.keySet().retainAll(outerLocals);
+        }
+
+        private boolean characterLocal(String symbol, Position position) {
+            var present = characterLocals.get(symbol);
+            if (present == null) {
+                throw error(position, "Unknown CHARACTER local: " + symbol);
+            }
+            return present;
+        }
+
+        private void assumeNonNullLocal(Value value) {
+            if (value instanceof Variable local) {
+                characterLocals.put(local.symbol(), true);
             }
         }
 
@@ -432,6 +468,9 @@ public final class EsqlXsdMapStructCompiler {
             }
             if (value instanceof NullValue) {
                 return false;
+            }
+            if (value instanceof Variable local) {
+                return characterLocal(local.symbol(), position);
             }
             if (value instanceof EnvironmentRead read) {
                 var keys = environment.keys(read.path(), position);

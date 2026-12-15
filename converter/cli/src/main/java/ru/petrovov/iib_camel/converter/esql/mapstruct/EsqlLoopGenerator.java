@@ -11,13 +11,16 @@ import javax.xml.namespace.QName;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Append;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Arithmetic;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Assign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.AssignCharacter;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.AssignInt;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.At;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Bind;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Cardinality;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.CharacterVariable;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Coalesce;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.Condition;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.DeclareCharacter;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.DeclareInt;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.EnvironmentAssign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLoopModel.EnvironmentBind;
@@ -77,18 +80,18 @@ final class EsqlLoopGenerator {
         }
     }
 
-    private record Scope(Map<String, Cursor> references, Map<String, String> counters) {
+    private record Scope(Map<String, Cursor> references, Map<String, Expression> variables) {
 
         Scope() {
             this(new LinkedHashMap<>(), new LinkedHashMap<>());
         }
 
         Scope child() {
-            return new Scope(new LinkedHashMap<>(references), new LinkedHashMap<>(counters));
+            return new Scope(new LinkedHashMap<>(references), new LinkedHashMap<>(variables));
         }
 
         void requireNew(String name, Position position) {
-            if (references.containsKey(name) || counters.containsKey(name)) {
+            if (references.containsKey(name) || variables.containsKey(name)) {
                 throw error(position, "Identifier already bound in this scope: " + name);
             }
         }
@@ -175,9 +178,13 @@ final class EsqlLoopGenerator {
                 case Repeat loop -> repeat(loop, scope, indent);
                 case Branch branch -> branch(branch, scope, indent);
                 case Assign assign -> assign(assign, scope, indent);
-                case DeclareInt declaration -> declareCounter(declaration, scope, indent);
-                case AssignInt assign -> line(indent, counter(scope, assign.symbol(), assign.position()) + " = "
-                        + typed(assign.value(), Type.INTEGER, scope, assign.position()) + ";");
+                case DeclareInt declaration -> declareVariable(declaration.symbol(), declaration.initial(),
+                        Type.INTEGER, declaration.position(), scope, indent);
+                case DeclareCharacter declaration -> declareVariable(declaration.symbol(), declaration.initial(),
+                        Type.TEXT, declaration.position(), scope, indent);
+                case AssignInt assign -> assignVariable(assign.symbol(), assign.value(), assign.position(), scope, indent);
+                case AssignCharacter assign ->
+                        assignVariable(assign.symbol(), assign.value(), assign.position(), scope, indent);
                 case Bind bind -> bind(bind, scope, indent);
                 case Append append -> append(append, scope, indent);
                 case EnvironmentBind bind -> {
@@ -251,13 +258,19 @@ final class EsqlLoopGenerator {
         line(indent, "}");
     }
 
-    private void declareCounter(DeclareInt declaration, Scope scope, String indent) {
-        scope.requireNew(declaration.symbol(), declaration.position());
-        var name = local("counter");
-        var expression = declaration.initial() == null ? "null"
-                : typed(declaration.initial(), Type.INTEGER, scope, declaration.position());
-        line(indent, "java.lang.Long " + name + " = " + expression + ";");
-        scope.counters().put(declaration.symbol(), name);
+    private void declareVariable(String symbol, Value initial, Type type, Position position, Scope scope,
+                                 String indent) {
+        scope.requireNew(symbol, position);
+        var name = local(type == Type.INTEGER ? "counter" : "character");
+        var expression = initial == null ? "null" : typed(initial, type, scope, position);
+        var javaType = type == Type.INTEGER ? "java.lang.Long" : STRING;
+        line(indent, javaType + " " + name + " = " + expression + ";");
+        scope.variables().put(symbol, new Expression(name, type));
+    }
+
+    private void assignVariable(String symbol, Value value, Position position, Scope scope, String indent) {
+        var variable = variable(scope, symbol, position);
+        line(indent, variable.java() + " = " + typed(value, variable.type(), scope, position) + ";");
     }
 
     private void bind(Bind bind, Scope scope, String indent) {
@@ -455,7 +468,8 @@ final class EsqlLoopGenerator {
             case Text text -> new Expression(literal(text.value()), Type.TEXT);
             case IntegerValue number -> new Expression(number.value() + "L", Type.INTEGER);
             case NullValue ignored -> new Expression("null", Type.NULL);
-            case Variable variable -> new Expression(counter(scope, variable.symbol(), position), Type.INTEGER);
+            case Variable variable -> variable(scope, variable.symbol(), position);
+            case CharacterVariable variable -> variable(scope, variable.symbol(), position);
             case Cardinality cardinality -> new Expression("(long) "
                     + collection(cardinality.collection(), scope).read() + ".size()", Type.INTEGER);
             case Read read -> {
@@ -583,10 +597,10 @@ final class EsqlLoopGenerator {
         return List.copyOf(expanded);
     }
 
-    private static String counter(Scope scope, String symbol, Position position) {
-        var value = scope.counters().get(symbol);
+    private static Expression variable(Scope scope, String symbol, Position position) {
+        var value = scope.variables().get(symbol);
         if (value == null) {
-            throw error(position, "Unknown INTEGER variable: " + symbol);
+            throw error(position, "Unknown local variable: " + symbol);
         }
         return value;
     }

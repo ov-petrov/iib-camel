@@ -4,8 +4,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.AssignString;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.DeclareString;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
@@ -54,6 +56,8 @@ public record EsqlLookupPlan(String repositoryType, List<Hook> hooks) {
         for (var statement : statements) {
             switch (statement) {
                 case Assign assign -> collect(assign.value(), hooks);
+                case DeclareString declaration -> collect(declaration.initial(), hooks);
+                case AssignString assign -> collect(assign.value(), hooks);
                 case EnvironmentAssign assign -> collect(assign.value(), hooks);
                 case EnvironmentBind bind -> {
                 }

@@ -44,7 +44,7 @@ public final class EsqlLoopModel {
     }
 
     public sealed interface Statement permits ForEach, Repeat, Branch, Assign, DeclareInt, AssignInt, Bind, Append,
-            EnvironmentBind, EnvironmentCreate, EnvironmentAssign {
+            EnvironmentBind, EnvironmentCreate, EnvironmentAssign, DeclareCharacter, AssignCharacter {
         Position position();
     }
 
@@ -77,6 +77,12 @@ public final class EsqlLoopModel {
     public record AssignInt(Position position, String symbol, Value value) implements Statement {
     }
 
+    public record DeclareCharacter(Position position, String symbol, Value initial) implements Statement {
+    }
+
+    public record AssignCharacter(Position position, String symbol, Value value) implements Statement {
+    }
+
     public record Bind(Position position, String symbol, Ref target) implements Statement {
     }
 
@@ -96,7 +102,7 @@ public final class EsqlLoopModel {
     }
 
     public sealed interface Value permits Text, IntegerValue, Read, Variable, Cardinality, Arithmetic, NullValue,
-            EnvironmentRead, Coalesce {
+            EnvironmentRead, Coalesce, CharacterVariable {
     }
 
     public record Text(String value) implements Value {
@@ -115,6 +121,9 @@ public final class EsqlLoopModel {
     }
 
     public record Variable(String symbol) implements Value {
+    }
+
+    public record CharacterVariable(String symbol) implements Value {
     }
 
     public record Cardinality(Ref collection) implements Value {

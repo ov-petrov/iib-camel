@@ -559,6 +559,130 @@ class EsqlXsdMapStructEndToEndTest {
     }
 
     @Test
+    void initializesCharacterLocalsFromXmlAndEnvironmentAndUpdatesThemInBothBranches() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE SelectCaption
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        DECLARE selected CHARACTER;
+                        DECLARE caption CHARACTER InputRoot.XMLNSC.Card.Label;
+                        DECLARE supplied CHARACTER Environment.Options.Label;
+                        IF caption = '' THEN
+                            SET selected = 'blank';
+                        ELSE
+                            SET selected = COALESCE(caption, 'missing');
+                        END IF;
+                        SET OutputRoot.XMLNSC.Summary.Latest = selected;
+                        IF selected = 'missing' THEN
+                            SET OutputRoot.XMLNSC.Summary.First = supplied;
+                        ELSE
+                            SET OutputRoot.XMLNSC.Summary.First = caption;
+                        END IF;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, cardSchema(), summarySchema());
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Card><Label>mint</Label></Card>",
+                        "<Summary><Latest>mint</Latest><First>mint</First></Summary>"),
+                example("<Card/>", "<Summary><Latest>missing</Latest></Summary>"),
+                example("<Card><Label/></Card>", "<Summary><Latest>blank</Latest><First/></Summary>"),
+                new Example(parseXml("<Card/>"), parseXml("<Summary><Latest>missing</Latest><First>seed</First></Summary>"),
+                        Map.of("Options.Label", "seed"))));
+    }
+
+    @Test
+    void startsWithNullOnEachMappingAndExplicitNullClearsAFormerOutputValue() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE RememberCaption
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        DECLARE memo CHARACTER;
+                        SET OutputRoot.XMLNSC.Summary.Latest = COALESCE(memo, 'fresh');
+                        SET OutputRoot.XMLNSC.Summary.First = 'initial';
+                        SET memo = InputRoot.XMLNSC.Card.Label;
+                        IF memo = 'skip' THEN
+                            SET memo = NULL;
+                        END IF;
+                        SET OutputRoot.XMLNSC.Summary.First = memo;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, cardSchema(), summarySchema());
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Card><Label>lime</Label></Card>",
+                        "<Summary><Latest>fresh</Latest><First>lime</First></Summary>"),
+                example("<Card><Label>skip</Label></Card>", "<Summary><Latest>fresh</Latest></Summary>"),
+                example("<Card><Label/></Card>", "<Summary><Latest>fresh</Latest><First/></Summary>"),
+                example("<Card/>", "<Summary><Latest>fresh</Latest></Summary>")));
+    }
+
+    @Test
+    void keepsCharacterAndIntegerLocalsAcrossLoopIterationsButNotAcrossMessages() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE CollectReadingLabels
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        DECLARE lastLabel CHARACTER 'none';
+                        DECLARE seen INTEGER 0;
+                        FOR item AS InputRoot.XMLNSC.Series.Reading[] DO
+                            IF seen = 0 THEN
+                                SET OutputRoot.XMLNSC.Summary.First = item;
+                            END IF;
+                            SET lastLabel = item;
+                            SET seen = seen + 1;
+                        END FOR;
+                        SET OutputRoot.XMLNSC.Summary.Latest = lastLabel;
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                """, readingSchema(), summarySchema());
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Series><Reading>mint</Reading><Reading>lime</Reading></Series>",
+                        "<Summary><Latest>lime</Latest><First>mint</First></Summary>"),
+                example("<Series/>", "<Summary><Latest>none</Latest></Summary>"),
+                example("<Series><Reading/></Series>", "<Summary><Latest/><First/></Summary>")));
+    }
+
+    @Test
+    void reportsAnUnsupportedFunctionInACharacterInitializerAndDoesNotGenerateAMapper() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE ChooseCaption
+                    CREATE FUNCTION Main() RETURNS BOOLEAN
+                    BEGIN
+                        DECLARE label CHARACTER ResolveCaption();
+                        SET OutputRoot.XMLNSC.Summary.Latest = COALESCE(label, 'fallback');
+                        RETURN TRUE;
+                    END;
+                END MODULE;
+                CREATE FUNCTION ResolveCaption() RETURNS CHARACTER RETURN 'computed';
+                """, cardSchema(), summarySchema());
+
+        var report = assertReportOnly(generation);
+        assertTrue(report.contains("ResolveCaption"), report);
+        assertTrue(report.contains("UNSAFE · 4:"), report);
+    }
+
+    private static String cardSchema() {
+        return """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="Card"><xs:complexType><xs:sequence>
+                    <xs:element name="Label" type="xs:string" minOccurs="0"/>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """;
+    }
+
+    @Test
     void keepsEnvironmentWritesAcrossIterationsAndReadsThemAfterTheLoop() throws Exception {
         var generation = stageSources("""
                 CREATE COMPUTE MODULE StageReadings

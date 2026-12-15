@@ -40,11 +40,13 @@ public final class EsqlFlowProjection {
     private final List<Event> events = new ArrayList<>();
     private final Set<String> headerReferences = new HashSet<>();
     private final Set<String> environmentReferences = new HashSet<>();
+    private final Set<String> characterLocals = new HashSet<>();
     private EsqlRoutineIndex routines;
     private int module;
     private int index;
     private int writes;
     private int environmentEffects;
+    private int localEffects;
     private int iterativeDeclarations;
     private boolean sentPayload;
     private boolean mayHaveClearedPayload;
@@ -254,11 +256,14 @@ public final class EsqlFlowProjection {
 
     private List<String> block(List<String> guards, int depth) {
         var incomingReferences = new HashSet<>(environmentReferences);
+        var incomingLocals = new HashSet<>(characterLocals);
         try {
             return blockStatements(guards, depth);
         } finally {
             environmentReferences.clear();
             environmentReferences.addAll(incomingReferences);
+            characterLocals.clear();
+            characterLocals.addAll(incomingLocals);
         }
     }
 
@@ -387,15 +392,16 @@ public final class EsqlFlowProjection {
         int start = index++;
         int previousWrites = writes;
         int previousEffects = environmentEffects;
+        int previousLocals = localEffects;
         int previousDeclarations = iterativeDeclarations;
         String predicate = condition("DO");
         event("MANUAL", start, text(start, index), guards);
         var bodyGuards = plus(guards, "WHILE (" + predicate + ")");
         var successor = block(bodyGuards, depth + 1);
         expect("END", "WHILE", ";");
-        if (writes != previousWrites || environmentEffects != previousEffects
+        if (writes != previousWrites || environmentEffects != previousEffects || localEffects != previousLocals
                 || iterativeDeclarations != previousDeclarations || !bodyGuards.equals(successor)) {
-            reject(start, "Loop contains payload writes, Environment changes or an abrupt exit", guards);
+            reject(start, "Loop contains payload writes, workspace changes or an abrupt exit", guards);
         }
         erase(start, index);
     }
@@ -418,6 +424,7 @@ public final class EsqlFlowProjection {
         int start = index;
         int previousWrites = writes;
         int previousEffects = environmentEffects;
+        int previousLocals = localEffects;
         int previousDeclarations = iterativeDeclarations;
         var remaining = guards;
         var successors = new ArrayList<List<String>>();
@@ -439,7 +446,7 @@ public final class EsqlFlowProjection {
         if (at("ELSE")) {
             index++;
             if (successors.isEmpty() && writes == 0 && previousEffects == environmentEffects
-                    && previousDeclarations == iterativeDeclarations) {
+                    && previousLocals == localEffects && previousDeclarations == iterativeDeclarations) {
                 alternate = index;
             }
             var successor = block(remaining, depth + 1);
@@ -452,7 +459,7 @@ public final class EsqlFlowProjection {
         int end = index;
         expect("END", "IF", ";");
         if (previousWrites == writes && previousEffects == environmentEffects
-                && previousDeclarations == iterativeDeclarations) {
+                && previousLocals == localEffects && previousDeclarations == iterativeDeclarations) {
             erase(start, index);
         } else if (alternate >= 0 && remaining != null) {
             erase(start, alternate);
@@ -477,7 +484,10 @@ public final class EsqlFlowProjection {
 
     private void statement(int start, List<String> guards, int depth) {
         if (matches(start, "DECLARE")) {
-            if (iterative && matches(start + 2, "INTEGER")) {
+            if (matches(start + 2, "CHARACTER") || matches(start + 2, "CHAR")) {
+                characterLocals.add(referenceName(start + 1));
+                retainLocal(start, guards);
+            } else if (iterative && matches(start + 2, "INTEGER")) {
                 iterativeDeclarations++;
                 event("PAYLOAD", start, text(start, index), guards);
             } else {
@@ -489,6 +499,11 @@ public final class EsqlFlowProjection {
             event("CALL", start, text(start, index), guards, callDetail(callee));
             if (call != null && callHasInto(call)) {
                 reject(start, "CALL ... INTO записывает результат; перенесите присваивание вручную.", guards);
+            } else if (call != null) {
+                String dependency = manualCallDependency(call, callee);
+                if (dependency != null) {
+                    reject(start, dependency, guards);
+                }
             }
             erase(start, index);
         } else if (matches(start, "PROPAGATE")) {
@@ -514,6 +529,9 @@ public final class EsqlFlowProjection {
             }
             passthrough = true;
             remove("PASSTHROUGH", start, guards);
+        } else if (matches(start, "SET") && matches(start + 2, "=")
+                && characterLocals.contains(referenceName(start + 1))) {
+            retainLocal(start, guards);
         } else if ((matches(start, "SET") && environmentPath(start + 1))
                 || (matches(start, "CREATE", "FIELD") && environmentPath(start + 2))) {
             retainEnvironment(start, guards);
@@ -526,6 +544,36 @@ public final class EsqlFlowProjection {
         } else {
             reject(start, text(start, index), guards);
         }
+    }
+
+    private String manualCallDependency(EsqlRoutineIndex.Call call, EsqlRoutineIndex.Routine callee) {
+        int depth = 1;
+        int argument = call.arguments() + 1;
+        int ordinal = 0;
+        for (int i = argument; i < index; i++) {
+            if (depth == 1 && (matches(i, ",") || matches(i, ")"))) {
+                if (i - argument == 1) {
+                    if (environmentPath(argument)) {
+                        return "В CALL передана ссылка на рабочее дерево Environment. "
+                                + "Перенесите вызов явно, чтобы не потерять изменения дерева.";
+                    }
+                    if (characterLocals.contains(referenceName(argument)) && routines.mayWriteArgument(callee, ordinal)) {
+                        return "CALL может изменить локальную переменную через OUT или INOUT. "
+                                + "Перенесите вызов явно, чтобы не потерять присваивание.";
+                    }
+                }
+                if (matches(i, ")")) {
+                    break;
+                }
+                ordinal++;
+                argument = i + 1;
+            } else if (matches(i, "(")) {
+                depth++;
+            } else if (matches(i, ")")) {
+                depth--;
+            }
+        }
+        return null;
     }
 
     private boolean callHasInto(EsqlRoutineIndex.Call call) {
@@ -580,6 +628,11 @@ public final class EsqlFlowProjection {
             return;
         }
         remove("MANUAL", start, guards);
+    }
+
+    private void retainLocal(int start, List<String> guards) {
+        localEffects++;
+        event("LOCAL", start, text(start, index), guards);
     }
 
     private void retainEnvironment(int start, List<String> guards) {

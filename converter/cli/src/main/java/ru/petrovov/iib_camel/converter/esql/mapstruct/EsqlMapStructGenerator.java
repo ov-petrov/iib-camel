@@ -61,6 +61,10 @@ public final class EsqlMapStructGenerator {
         for (Statement statement : statements) {
             var position = statement.position();
             switch (statement) {
+                case EsqlMapping.DeclareString declaration ->
+                        throw error(position, "CHARACTER requires XSD split-flow mode");
+                case EsqlMapping.AssignString assign ->
+                        throw error(position, "CHARACTER requires XSD split-flow mode");
                 case EsqlMapping.EnvironmentBind bind -> throw error(position, "Environment requires XSD split-flow mode");
                 case EsqlMapping.EnvironmentCreate create -> throw error(position, "Environment requires XSD split-flow mode");
                 case EsqlMapping.EnvironmentAssign set -> throw error(position, "Environment requires XSD split-flow mode");

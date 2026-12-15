@@ -10,8 +10,10 @@ import java.util.Set;
 import javax.lang.model.SourceVersion;
 
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.AssignString;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Branch;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.DeclareString;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAssign;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
@@ -27,6 +29,7 @@ import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Root;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Variable;
 
 public final class EsqlXsdMapStructGenerator {
 
@@ -82,6 +85,8 @@ public final class EsqlXsdMapStructGenerator {
     private final Map<Lookup, String> lookupMethods = new LinkedHashMap<>();
     private int containerIndex = 1;
     private boolean workspace;
+    private final Map<String, String> characterLocals = new LinkedHashMap<>();
+    private int characterLocalIndex;
 
     private EsqlXsdMapStructGenerator(String mapperName, String outputType,
                                       Map<Path, Field> inputBindings, Map<Path, Field> outputBindings,
@@ -362,9 +367,23 @@ public final class EsqlXsdMapStructGenerator {
     }
 
     private void statements(List<Statement> statements, String indent) {
+        var outerLocals = Set.copyOf(characterLocals.keySet());
         for (Statement statement : statements) {
             var position = statement.position();
             switch (statement) {
+                case DeclareString declaration -> {
+                    if (characterLocals.containsKey(declaration.symbol())) {
+                        throw localError(position, "Duplicate CHARACTER local: " + declaration.symbol());
+                    }
+                    String initial = expression(declaration.initial(), position);
+                    String name = "localCharacter" + characterLocalIndex++;
+                    characterLocals.put(declaration.symbol(), name);
+                    source.append(indent).append(STRING).append(' ').append(name).append(" = ")
+                            .append(initial).append(";\n");
+                }
+                case AssignString assign -> source.append(indent)
+                        .append(characterLocal(assign.symbol(), position)).append(" = ")
+                        .append(expression(assign.value(), position)).append(";\n");
                 case EnvironmentCreate create -> source.append(indent).append("workEnvironment.create(")
                         .append(create.alias() == null ? "null" : literal(create.alias())).append(", ")
                         .append(arguments(create.path())).append(");\n");
@@ -395,6 +414,19 @@ public final class EsqlXsdMapStructGenerator {
                 }
             }
         }
+        characterLocals.keySet().retainAll(outerLocals);
+    }
+
+    private String characterLocal(String symbol, Position position) {
+        var name = characterLocals.get(symbol);
+        if (name == null) {
+            throw localError(position, "Unknown CHARACTER local: " + symbol);
+        }
+        return name;
+    }
+
+    private static IllegalArgumentException localError(Position position, String detail) {
+        return new IllegalArgumentException("ESQL %d:%d: %s".formatted(position.line(), position.column(), detail));
     }
 
     private void scalar(Assign assign, String indent) {
@@ -438,6 +470,7 @@ public final class EsqlXsdMapStructGenerator {
         return switch (value) {
             case Text text -> literal(text.value());
             case NullValue ignored -> "null";
+            case Variable variable -> characterLocal(variable.symbol(), position);
             case EnvironmentRead read -> workspace
                     ? "workEnvironment.read(" + arguments(read.path()) + ")"
                     : "environment.get(" + literal(read.key()) + ")";

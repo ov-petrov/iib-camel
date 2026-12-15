@@ -26,12 +26,12 @@ public final class EsqlLoopParser {
     private static final int MAX_DEPTH = 128;
     private static final Set<String> RESERVED = Set.of(
             "INPUTROOT", "OUTPUTROOT", "ENVIRONMENT", "LOCALENVIRONMENT", "DATABASE",
-            "DECLARE", "REFERENCE", "NAMESPACE", "TO", "INTEGER", "BEGIN", "END", "CREATE",
+            "DECLARE", "REFERENCE", "NAMESPACE", "TO", "INTEGER", "CHARACTER", "CHAR", "BEGIN", "END", "CREATE",
             "SET", "RETURN", "FOR", "AS", "DO", "REPEAT", "UNTIL", "IF", "THEN", "ELSE",
             "ELSEIF", "TRUE", "FALSE", "NULL", "CARDINALITY", "COALESCE");
 
     private enum Kind {
-        INPUT, OUTPUT, INTEGER, NAMESPACE, ENVIRONMENT
+        INPUT, OUTPUT, INTEGER, CHARACTER, NAMESPACE, ENVIRONMENT
     }
 
     private record Local(Kind kind, String symbol) {
@@ -150,6 +150,14 @@ public final class EsqlLoopParser {
             String symbol = "int" + sequence++;
             declare(name, new Local(Kind.INTEGER, symbol));
             statements.add(new DeclareInt(position, symbol, initial));
+        } else if (accept("CHARACTER") || accept("CHAR")) {
+            var initial = at(";") ? new NullValue() : value(0);
+            if (lookup(name.text()) != null) {
+                throw name.error("duplicate or shadowing CHARACTER declaration " + name.text());
+            }
+            String symbol = "text" + sequence++;
+            declare(name, new Local(Kind.CHARACTER, symbol));
+            statements.add(new DeclareCharacter(position, symbol, initial));
         } else {
             expect("REFERENCE", "TO");
             if (environmentReference()) {
@@ -178,6 +186,11 @@ public final class EsqlLoopParser {
             index++;
             expect("=");
             return new AssignInt(position, local.symbol(), value(0));
+        }
+        if (local != null && local.kind() == Kind.CHARACTER) {
+            index++;
+            expect("=");
+            return new AssignCharacter(position, local.symbol(), value(0));
         }
         var target = output();
         expect("=");
@@ -316,6 +329,10 @@ public final class EsqlLoopParser {
             index++;
             return new Variable(local.symbol());
         }
+        if (local != null && local.kind() == Kind.CHARACTER) {
+            index++;
+            return new CharacterVariable(local.symbol());
+        }
         return new Read(reference(false, depth));
     }
 
@@ -334,8 +351,7 @@ public final class EsqlLoopParser {
             return Kind.OUTPUT;
         }
         var local = lookup(head.text());
-        if (local == null || local.kind() == Kind.INTEGER || local.kind() == Kind.NAMESPACE
-                || local.kind() == Kind.ENVIRONMENT) {
+        if (local == null || local.kind() != Kind.INPUT && local.kind() != Kind.OUTPUT) {
             throw head.error("unknown XML reference " + head.text());
         }
         return local.kind();

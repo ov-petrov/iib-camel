@@ -65,6 +65,30 @@ final class EsqlRoutineIndex {
         return null;
     }
 
+    boolean mayWriteArgument(Routine routine, int ordinal) {
+        if (routine == null) {
+            return true;
+        }
+        int parameter = routine.start() + 4;
+        int depth = 0;
+        for (int i = parameter; i < routine.headerEnd(); i++) {
+            if (depth == 0 && (at(i, ",") || at(i, ")"))) {
+                if (i > parameter && ordinal-- == 0) {
+                    return at(parameter, "OUT") || at(parameter, "INOUT");
+                }
+                if (at(i, ")")) {
+                    break;
+                }
+                parameter = i + 1;
+            } else if (at(i, "(")) {
+                depth++;
+            } else if (at(i, ")")) {
+                depth--;
+            }
+        }
+        return true;
+    }
+
     private List<Routine> find(String name, int module) {
         return routines.values().stream()
                 .filter(routine -> routine.module() == module && routine.name().equalsIgnoreCase(name))

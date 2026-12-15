@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowProjection.Event;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowProjection.Result;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Assign;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.DeclareString;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -60,8 +61,9 @@ class EsqlFlowProjectionTest {
         assertEquals(List.of("NOT TRUE (" + first + ")", "NOT TRUE (IsPriority())"),
                 events(result, "CALL").getFirst().conditions());
         assertEquals(1, events(result, "ROUTINE").size());
-        var assignment = assertInstanceOf(Assign.class,
-                EsqlMapStructParser.parse(result.payload()).statements().getFirst());
+        var statements = EsqlMapStructParser.parse(result.payload(), true).statements();
+        assertInstanceOf(DeclareString.class, statements.getFirst());
+        var assignment = assertInstanceOf(Assign.class, statements.getLast());
         assertEquals(13, assignment.position().line());
         assertEquals(3, assignment.position().column());
     }
@@ -484,6 +486,44 @@ class EsqlFlowProjectionTest {
 
         assertNull(result.payload());
         assertTrue(events(result, "UNSAFE").getFirst().statement().contains("Loop contains"));
+    }
+
+    @Test
+    void doesNotEraseACallReceivingAnEnvironmentReference() {
+        var result = project("""
+                DECLARE scratch REFERENCE TO Environment;
+                CREATE FIELD Environment.Cache AS scratch;
+                CALL FillCache(InputRoot.XMLNSC.Card.Id, scratch);
+                SET OutputRoot.XMLNSC.Card.Id = scratch.Value;
+                RETURN TRUE;
+                """);
+
+        assertNull(result.payload());
+        var diagnostic = events(result, "UNSAFE").getFirst();
+        assertTrue(diagnostic.statement().contains("ссылка на рабочее дерево Environment"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"IN", "OUT", "INOUT"})
+    void distinguishesInputAndWritableCallParameters(String direction) {
+        var result = EsqlFlowProjection.project("""
+                CREATE COMPUTE MODULE Demo
+                CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE label CHARACTER 'initial';
+                  CALL Visit(label);
+                  SET OutputRoot.XMLNSC.Card.Id = label;
+                  RETURN TRUE;
+                END;
+                CREATE PROCEDURE Visit(%s argument CHARACTER) BEGIN RETURN; END;
+                END MODULE;
+                """.formatted(direction));
+
+        if ("IN".equals(direction)) {
+            assertNotNull(result.payload());
+        } else {
+            assertNull(result.payload());
+            assertTrue(events(result, "UNSAFE").getFirst().statement().contains("OUT"));
+        }
     }
 
     private static Result project(String body) {
