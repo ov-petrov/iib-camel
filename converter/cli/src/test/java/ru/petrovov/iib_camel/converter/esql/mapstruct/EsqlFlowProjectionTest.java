@@ -336,6 +336,121 @@ class EsqlFlowProjectionTest {
         assertTrue(candidates.getLast().detail().contains("вызывающему ESQL"));
     }
 
+    @Test
+    void indexesForwardCallsWithScopeAndNestedRoutineBodies() {
+        var result = EsqlFlowProjection.review("""
+                BROKER SCHEMA lab.catalog
+                PATH lab.helpers;
+                CREATE FUNCTION BeforeModule() RETURNS CHARACTER RETURN 'start';
+                CREATE COMPUTE MODULE Demo
+                CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  CALL gather();
+                  CALL lab.catalog.RecordRun();
+                  CALL NotInFile();
+                  SET OutputRoot.XMLNSC.Card.Id = 'north';
+                  RETURN TRUE;
+                END;
+                CREATE PROCEDURE Gather() BEGIN
+                  innerBlock: BEGIN
+                    IF TRUE THEN
+                      SET Environment.Note = CASE WHEN TRUE THEN 'END; CREATE PROCEDURE Ghost()' ELSE 'n' END;
+                    END IF;
+                    CALL RecordRun();
+                  END innerBlock;
+                  RETURN;
+                END;
+                END MODULE;
+                CREATE PROCEDURE RecordRun() BEGIN
+                  -- CREATE FUNCTION FalseMatch() RETURNS BOOLEAN RETURN TRUE;
+                  RETURN;
+                END;
+                """);
+
+        assertNotNull(result.payload());
+        assertEquals(1, EsqlMapStructParser.parse(result.payload()).statements().size());
+        var declarations = events(result, "ROUTINE");
+        assertEquals(List.of(3, 12, 22), declarations.stream().map(Event::line).toList());
+        assertTrue(declarations.get(1).detail().contains("12:1–20:4"));
+        var calls = events(result, "CALL");
+        assertTrue(calls.get(0).detail().contains("Gather объявлена в 12:1"));
+        assertTrue(calls.get(1).detail().contains("RecordRun объявлена в 22:1"));
+        assertTrue(calls.get(2).detail().contains("не определено"));
+        assertTrue(events(result, "ROUTINE_CALL").getFirst().detail().contains("RecordRun объявлена в 22:1"));
+        assertEquals(1, events(result, "RETURN").size());
+    }
+
+    @Test
+    void resolvesQualifiedAndUnqualifiedNamesInDifferentScopes() {
+        var result = EsqlFlowProjection.review("""
+                BROKER SCHEMA lab.catalog
+                CREATE COMPUTE MODULE Demo
+                CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  CALL RecordRun();
+                  CALL lab.catalog.RecordRun();
+                  SET OutputRoot.XMLNSC.Card.Id = 'x';
+                  RETURN TRUE;
+                END;
+                CREATE PROCEDURE RecordRun() RETURN;
+                END MODULE;
+                CREATE PROCEDURE RecordRun()
+                  LANGUAGE JAVA EXTERNAL NAME "lab.catalog.Hooks.record";
+                """);
+
+        assertNotNull(result.payload());
+        assertTrue(events(result, "CALL").get(0).detail().contains("в 9:1"));
+        assertTrue(events(result, "CALL").get(1).detail().contains("в 11:1"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "SET OutputRoot.XMLNSC.Card.Id = Pick();",
+            "IF Pick() = 'active' THEN SET OutputRoot.XMLNSC.Card.Id = 'x'; END IF;"
+    })
+    void reportsRecognizedFunctionWhenItsResultIsNeeded(String statement) {
+        var result = EsqlFlowProjection.review("""
+                CREATE COMPUTE MODULE Demo
+                CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  %s
+                  RETURN TRUE;
+                END;
+                END MODULE;
+                CREATE FUNCTION Pick() RETURNS CHARACTER RETURN 'active';
+                """.formatted(statement));
+
+        assertNull(result.payload());
+        var unsafe = events(result, "UNSAFE").getFirst();
+        assertEquals(3, unsafe.line());
+        assertTrue(unsafe.statement().contains("Pick объявлена в 7:1"), unsafe::statement);
+    }
+
+    @Test
+    void refusesToSkipCallIntoThatCouldSupplyMappingValues() {
+        var result = project("""
+                CALL Pick() INTO value;
+                SET OutputRoot.XMLNSC.Card.Id = value;
+                RETURN TRUE;
+                """);
+        assertNull(result.payload());
+        assertTrue(events(result, "UNSAFE").getFirst().statement().contains("CALL ... INTO"));
+    }
+
+    @Test
+    void refusesToSwallowANextRoutineAfterAMissingEnd() {
+        var result = EsqlFlowProjection.review("""
+                CREATE COMPUTE MODULE Demo
+                CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  SET OutputRoot.XMLNSC.Card.Id = 'x';
+                  RETURN TRUE;
+                END;
+                CREATE PROCEDURE Broken() BEGIN
+                  RETURN;
+                CREATE PROCEDURE AfterBroken() RETURN;
+                END MODULE;
+                """);
+        assertNull(result.payload());
+        assertTrue(events(result, "UNSAFE").getFirst().statement().contains("unterminated routine Broken"));
+    }
+
     private static Result project(String body) {
         return EsqlFlowProjection.project("CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN\n"
                 + body + "\nEND; END MODULE;");

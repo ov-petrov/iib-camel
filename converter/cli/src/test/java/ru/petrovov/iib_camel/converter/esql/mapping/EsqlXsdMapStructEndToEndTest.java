@@ -186,6 +186,33 @@ class EsqlXsdMapStructEndToEndTest {
     }
 
     @Test
+    void generatesExecutableMappingWithHelpersAfterEndModule() throws Exception {
+        var generation = stage("plain");
+        var source = FLOW.replace("""
+                    CREATE PROCEDURE InspectSwatch() BEGIN
+                        SET Environment.Inspected = TRUE;
+                    END;
+                END MODULE;
+                """, """
+                END MODULE;
+                CREATE PROCEDURE InspectSwatch() BEGIN
+                  CALL TouchStatus();
+                  RETURN;
+                END;
+                CREATE FUNCTION TouchStatus() RETURNS BOOLEAN RETURN TRUE;
+                """);
+        assertTrue(source.contains("END MODULE;\nCREATE PROCEDURE InspectSwatch()"));
+        Files.writeString(generation.esql(), source);
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var report = Files.readString(generation.output().resolve("flow-report.md"));
+        assertTrue(report.contains("InspectSwatch объявлена в 25:1"), report);
+        assertTrue(report.contains("TouchStatus объявлена в 29:1"), report);
+        assertTrue(report.contains("область схемы"), report);
+        assertGeneratedMapping(generation, "plain", false, "featured", "standard");
+    }
+
+    @Test
     void separatesNestedExitsAndHeaderOperationsWithoutChangingEitherMappingBranch() throws Exception {
         var generation = stage("plain");
         Files.writeString(generation.esql(), FLOW.replace("\n", "\r\n"));

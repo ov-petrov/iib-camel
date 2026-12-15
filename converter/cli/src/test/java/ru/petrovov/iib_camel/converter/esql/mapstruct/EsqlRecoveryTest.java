@@ -114,13 +114,13 @@ class EsqlRecoveryTest {
 
     @Test
     void namesTheUnexpectedDirectiveAndStillFindsLaterTreeOperations() {
-        var result = EsqlFlowProjection.review("BROKER SCHEMA demo\nPATH sample;\n"
+        var result = EsqlFlowProjection.review("BROKER SCHEMA demo\nDIRECTIVE sample;\n"
                 + MODULE.formatted("CREATE FIELD OutputRoot.XMLNSC.Print;"));
         assertNull(result.payload());
         var first = result.events().getFirst();
         assertEquals(2, first.line());
         assertEquals(1, first.column());
-        assertTrue(first.statement().contains("expected CREATE COMPUTE MODULE, found PATH"));
+        assertTrue(first.statement().contains("expected CREATE COMPUTE MODULE, found DIRECTIVE"));
         assertEquals(List.of("CREATE FIELD OutputRoot.XMLNSC.Print;"), structures(result));
     }
 

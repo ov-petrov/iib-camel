@@ -123,7 +123,8 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
             if (iterative && failure != null && standard.payload() == null) {
                 reportEvents = java.util.stream.Stream.concat(
                         standard.events().stream().filter(event -> !"UNSAFE".equals(event.kind())),
-                        projection.events().stream().filter(event -> "UNSAFE".equals(event.kind())))
+                        projection.events().stream().filter(event -> "UNSAFE".equals(event.kind())
+                                || "CALL".equals(event.kind()) || "ROUTINE_CALL".equals(event.kind())))
                         .distinct().toList();
             }
             Files.writeString(bundle.resolve("flow-report.md"), EsqlFlowReport.render(reportEvents, failure, lookups));

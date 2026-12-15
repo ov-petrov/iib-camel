@@ -56,8 +56,14 @@ final class EsqlFlowReport {
                     .append("на маппинг не подтверждены.\n\n");
             structure.forEach(event -> entry(report, event));
         }
+        var routines = events.stream().filter(EsqlFlowReport::isRoutine).toList();
+        if (!routines.isEmpty()) {
+            report.append("## Процедуры, функции и вызовы\n\n");
+            routines.forEach(event -> entry(report, event));
+        }
         report.append("## Остальные операции исходного ESQL\n\n");
-        events.stream().filter(event -> !isExit(event) && !isDatabase(event) && !isStructureCandidate(event))
+        events.stream().filter(event -> !isExit(event) && !isDatabase(event) && !isStructureCandidate(event)
+                        && !isRoutine(event))
                 .forEach(event -> entry(report, event));
         return report.toString();
     }
@@ -84,6 +90,13 @@ final class EsqlFlowReport {
         }
     }
 
+    private static boolean isRoutine(Event event) {
+        return switch (event.kind()) {
+            case "ENTRY_ROUTINE", "ROUTINE", "CALL", "ROUTINE_CALL" -> true;
+            default -> false;
+        };
+    }
+
     private static boolean isStructureCandidate(Event event) {
         return "STRUCTURE_CANDIDATE".equals(event.kind());
     }
@@ -107,7 +120,7 @@ final class EsqlFlowReport {
             report.append(event.detail()).append("\n\n");
         }
         if (event.conditions().isEmpty()) {
-            if (!isDatabase(event)) {
+            if (!isDatabase(event) && (!isRoutine(event) || "CALL".equals(event.kind()))) {
                 report.append(event.kind().endsWith("CANDIDATE") ? "Условие не определено.\n\n" : "Без условия.\n\n");
             }
         } else {

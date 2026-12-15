@@ -39,6 +39,8 @@ public final class EsqlFlowProjection {
     private final List<Token> tokens;
     private final List<Event> events = new ArrayList<>();
     private final Set<String> headerReferences = new HashSet<>();
+    private EsqlRoutineIndex routines;
+    private int module;
     private int index;
     private int writes;
     private int iterativeDeclarations;
@@ -89,12 +91,21 @@ public final class EsqlFlowProjection {
                 reason + " Кандидаты не подтверждают условия и достижимость. "
                         + "Маппер не создан, чтобы не потерять часть преобразования."));
         candidates.addAll(EsqlStructureInventory.scan(source, tokens, this::headerOperation));
-        candidates.addAll(EsqlExitInventory.scan(source, tokens, 0, tokens.size() - 1, false));
+        if (routines == null) {
+            candidates.addAll(EsqlExitInventory.scan(source, tokens, 0, tokens.size() - 1, false));
+        } else {
+            for (var routine : routines.routines()) {
+                routineEvent(candidates, routine);
+                candidates.addAll(EsqlExitInventory.scan(source, tokens, routine.bodyStart(), routine.bodyEnd(),
+                        !routine.isMain()));
+            }
+        }
         candidates.addAll(EsqlDatabaseInventory.scan(source, tokens));
         return new Result(null, candidates);
     }
 
     private Result project() {
+        routines = EsqlRoutineIndex.scan(tokens);
         if (at("BROKER", "SCHEMA")) {
             int start = index;
             index += 2;
@@ -108,7 +119,8 @@ public final class EsqlFlowProjection {
             }
             remove("MANUAL", start, List.of());
         }
-        declarations();
+        schemaMembers();
+        module = index;
         expect("CREATE", "COMPUTE", "MODULE");
         name();
         boolean main = false;
@@ -120,6 +132,8 @@ public final class EsqlFlowProjection {
                     throw token(index).error("duplicate Main");
                 }
                 main = true;
+                var entry = routines.at(index);
+                routineEvent(events, entry);
                 expect("CREATE", "FUNCTION", "Main", "(", ")", "RETURNS", "BOOLEAN", "BEGIN");
                 var continuation = block(List.of(), 0);
                 if (continuation != null) {
@@ -129,6 +143,10 @@ public final class EsqlFlowProjection {
                     unsafe = true;
                 }
                 expect("END", ";");
+                if (index != entry.end()) {
+                    throw token(index).error("Main boundary does not match routine index");
+                }
+                checkFunctionUses(entry);
             } else if (at("CREATE", "FUNCTION") || at("CREATE", "PROCEDURE")) {
                 routine();
             } else {
@@ -142,6 +160,7 @@ public final class EsqlFlowProjection {
             reject(index, "No XML payload assignments to map", List.of());
         }
         expect("END", "MODULE", ";");
+        schemaMembers();
         if (!at("")) {
             throw token(index).error("expected end of module source");
         }
@@ -156,31 +175,79 @@ public final class EsqlFlowProjection {
         }
     }
 
-    private void routine() {
-        int start = index;
-        index += 2;
-        name();
-        while (!at("BEGIN") && !at(";")) {
-            step();
-        }
-        event("ROUTINE", start, text(start, index), List.of());
-        if (at(";")) {
-            index++;
-        } else {
-            int body = index++;
-            int depth = 1;
-            while (depth > 0) {
-                if (at("BEGIN")) {
-                    depth++;
-                } else if (at("END", ";")) {
-                    depth--;
-                }
-                step();
+    private void schemaMembers() {
+        while (true) {
+            if (at("DECLARE")) {
+                declarations();
+            } else if (at("PATH")) {
+                int start = index;
+                statementEnd();
+                remove("MANUAL", start, List.of());
+            } else if (routines.at(index) != null && routines.at(index).module() == -1) {
+                routine();
+            } else {
+                return;
             }
-            events.addAll(EsqlExitInventory.scan(source, tokens, body + 1, index - 1, true));
-            expect(";");
         }
-        erase(start, index);
+    }
+
+    private void routine() {
+        var routine = routines.at(index);
+        routineEvent(events, routine);
+        events.addAll(EsqlExitInventory.scan(source, tokens, routine.bodyStart(), routine.bodyEnd(), true));
+        linkRoutineCalls(routine);
+        erase(index, routine.end());
+        index = routine.end();
+    }
+
+    private void routineEvent(List<Event> target, EsqlRoutineIndex.Routine routine) {
+        var start = token(routine.start());
+        var end = token(routine.end() - 1);
+        target.add(new Event(routine.isMain() ? "ENTRY_ROUTINE" : "ROUTINE", start.line(), start.column(), text(routine.start(), routine.headerEnd()),
+                List.of(), "%s %s · %s · границы %d:%d–%d:%d.".formatted(routine.kind(), routine.name(),
+                routine.module() < 0 ? "область схемы" : "область модуля", start.line(), start.column(),
+                end.line(), end.column())));
+    }
+
+    private void linkRoutineCalls(EsqlRoutineIndex.Routine caller) {
+        for (int i = caller.bodyStart(); i < caller.bodyEnd(); i++) {
+            if (matches(i, "CALL") && !matches(i - 1, ".") && !matches(i - 1, ":")) {
+                var call = routines.callAt(i + 1);
+                var callee = call == null ? null : routines.resolve(call, caller.module());
+                event("ROUTINE_CALL", i, call == null ? token(i).text() : text(i, call.arguments()),
+                        List.of(), "Внутри %s. %s".formatted(caller.name(), callDetail(callee)));
+            }
+        }
+    }
+
+    private String callDetail(EsqlRoutineIndex.Routine routine) {
+        if (routine == null) {
+            return "Объявление в доступной области этого файла не определено. Проверьте другой файл или PATH.";
+        }
+        var defined = token(routine.start());
+        return "%s %s объявлена в %d:%d. Реализация вызова не переносится автоматически."
+                .formatted(routine.kind(), routine.name(), defined.line(), defined.column());
+    }
+
+    private void checkFunctionUses(EsqlRoutineIndex.Routine main) {
+        for (int i = main.bodyStart(); i < main.bodyEnd(); i++) {
+            if (matches(i - 1, ".") || matches(i - 1, ":") || matches(i - 1, "CALL")) {
+                continue;
+            }
+            var call = routines.callAt(i);
+            var callee = call == null ? null : routines.resolve(call, module);
+            if (callee == null) {
+                continue;
+            }
+            String name = text(i, call.arguments());
+            if (projected[token(i).start()] == ' ') {
+                event("ROUTINE_CALL", i, name, List.of(), callDetail(callee)
+                        + " Выражение относится к части ESQL, не перенесённой в маппер.");
+            } else {
+                reject(i, name + ": " + callDetail(callee)
+                        + " Результат вызова нужен XML-маппингу; требуется перенести логику функции.", List.of());
+            }
+        }
     }
 
     private List<String> block(List<String> guards, int depth) {
@@ -264,6 +331,15 @@ public final class EsqlFlowProjection {
             } else if (at("WHILE") || containsOpaqueControl(index) && !at("LEAVE") && !at("ITERATE")
                     && !at("RESIGNAL") && !at("EVAL")) {
                 throw token(index).error("manual analysis required for " + token(index).text() + " in payload loop");
+            } else if (at("CALL")) {
+                int start = index;
+                statementEnd();
+                var call = routines.callAt(start + 1);
+                var callee = call == null ? null : routines.resolve(call, module);
+                event("CALL", start, text(start, index), List.of("внутри цикла"), callDetail(callee));
+                if (callee != null) {
+                    reject(start, "Влияние вызова на тело цикла не проанализировано.", List.of("внутри цикла"));
+                }
             } else {
                 statementEnd();
             }
@@ -391,7 +467,13 @@ public final class EsqlFlowProjection {
                 declaration(start, guards);
             }
         } else if (matches(start, "CALL")) {
-            remove("CALL", start, guards);
+            var call = routines.callAt(start + 1);
+            var callee = call == null ? null : routines.resolve(call, module);
+            event("CALL", start, text(start, index), guards, callDetail(callee));
+            if (call != null && callHasInto(call)) {
+                reject(start, "CALL ... INTO записывает результат; перенесите присваивание вручную.", guards);
+            }
+            erase(start, index);
         } else if (matches(start, "PROPAGATE")) {
             var outcome = EsqlExitSemantics.propagation(tokens.subList(start, index));
             boolean retain = contains(start, "DELETE", "NONE");
@@ -425,6 +507,20 @@ public final class EsqlFlowProjection {
         } else {
             reject(start, text(start, index), guards);
         }
+    }
+
+    private boolean callHasInto(EsqlRoutineIndex.Call call) {
+        int depth = 0;
+        for (int i = call.arguments(); i < index; i++) {
+            if (matches(i, "(")) {
+                depth++;
+            } else if (matches(i, ")")) {
+                depth--;
+            } else if (depth == 0 && matches(i, "INTO")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void retainPayload(int start, List<String> guards) {
@@ -586,6 +682,6 @@ public final class EsqlFlowProjection {
     }
 
     private Token token(int position) {
-        return tokens.get(Math.min(position, tokens.size() - 1));
+        return tokens.get(Math.max(0, Math.min(position, tokens.size() - 1)));
     }
 }
