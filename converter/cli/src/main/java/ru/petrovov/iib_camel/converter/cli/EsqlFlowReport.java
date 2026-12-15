@@ -5,6 +5,12 @@ import java.util.regex.Pattern;
 
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlFlowProjection.Event;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlLookupPlan;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Coalesce;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentRead;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Read;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Text;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Variable;
 
 final class EsqlFlowReport {
 
@@ -75,7 +81,9 @@ final class EsqlFlowReport {
                 .append("SQL, источник данных и операции с транзакцией конвертер не генерирует. ")
                 .append("Для отсутствующей строки или значения верните null. ")
                 .append("При нескольких строках воспроизведите выбор первой строки по правилам исходного запроса. ")
-                .append("Если какой-либо ключ равен null, маппер не вызывает репозиторий.\n\n");
+                .append("Если какой-либо ключ равен null, маппер не вызывает репозиторий.\n\n")
+                .append("Использование ниже относится к выделенному XML-маппингу. ")
+                .append("При ветвлении перечислены возможные зависимости, а не трасса одного сообщения.\n\n");
         for (var hook : plan.hooks()) {
             var lookup = hook.lookup();
             report.append("### ").append(hook.method()).append(" · ").append(lookup.position().line())
@@ -84,10 +92,43 @@ final class EsqlFlowReport {
                     .append("\nРезультат: ").append(lookup.resultColumn()).append(" (String)");
             for (int i = 0; i < lookup.keys().size(); i++) {
                 details.append("\nkey").append(i + 1).append(": String, ")
-                        .append(lookup.keys().get(i).column()).append(" = key").append(i + 1);
+                        .append(lookup.keys().get(i).column()).append(" = key").append(i + 1)
+                        .append(" ← ").append(keySource(lookup.keys().get(i).value()));
             }
             block(report, details.toString());
+            if (hook.uses().isEmpty()) {
+                report.append("Связь с итоговым XML или условием в выделенном маппинге не установлена.\n\n");
+            } else {
+                for (var usage : hook.uses()) {
+                    String position = usage.position() == null ? ""
+                            : usage.position().line() + ":" + usage.position().column();
+                    var description = switch (usage.kind()) {
+                        case XML_VALUE -> "Значение может попасть в XML: " + usage.detail();
+                        case XML_CHOICE -> "Влияет на выбор значения или наличие XML-поля: " + usage.detail();
+                        case IF -> "Используется в условии IF: " + position;
+                        case LOOKUP_KEY -> "Влияет на ключ другой выборки: " + usage.detail() + " · " + position;
+                        case UNKNOWN -> usage.detail();
+                    };
+                    block(report, description);
+                }
+            }
         }
+    }
+
+    private static String keySource(Value value) {
+        return switch (value) {
+            case Text text -> "'" + text.value().replace("'", "''") + "'";
+            case Read read -> read.path().root() + ".XMLNSC." + String.join(".", read.path().segments().stream()
+                    .map(segment -> segment.namespace().isEmpty() ? segment.name()
+                            : "{" + segment.namespace() + "}" + segment.name())
+                    .toList());
+            case EnvironmentRead read -> read.path().alias() == null ? "Environment." + read.key()
+                    : "поле по ссылке Environment: " + read.key();
+            case Variable ignored -> "локальная переменная (см. исходное условие отбора ниже)";
+            case Coalesce coalesce -> "COALESCE(" + keySource(coalesce.primary()) + ", "
+                    + keySource(coalesce.fallback()) + ")";
+            default -> "см. исходное условие отбора ниже";
+        };
     }
 
     private static boolean isRoutine(Event event) {

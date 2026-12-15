@@ -917,6 +917,77 @@ class EsqlXsdMapStructEndToEndTest {
         assertEquals(List.of("lookup1:A7/en", "lookup2:A7", "lookup1:X9/", "lookup2:X9"), calls);
     }
 
+    @Test
+    void tracesLookupThroughLocalAndEnvironmentIntoFinalXmlAndBranchChoice() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE ref REFERENCE TO Environment;
+                  CREATE FIELD Environment.Scratch AS ref;
+                  DECLARE caption CHARACTER THE(
+                    SELECT ITEM R.Heading FROM Database.Catalog.Cards AS R
+                    WHERE R.Code = InputRoot.XMLNSC.Swatch.Details.Identifier AND R.Region = 'west'
+                  );
+                  SET ref.Heading = caption;
+                  IF caption = 'featured' THEN
+                    SET OutputRoot.XMLNSC.Summary.Latest = 'picked';
+                  ELSE
+                    SET OutputRoot.XMLNSC.Summary.Latest = 'regular';
+                  END IF;
+                  SET OutputRoot.XMLNSC.Summary.First = THE(
+                    SELECT ITEM T.Caption FROM Database.TempLabels AS T WHERE T.Code = 'temp'
+                  );
+                  SET OutputRoot.XMLNSC.Summary.First = Environment.Scratch.Heading;
+                  RETURN TRUE;
+                END; END MODULE;
+                """, fixtureText("plain/source.xsd"), summarySchema());
+
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var report = Files.readString(generation.output().resolve("flow-report.md"));
+        String first = report.substring(report.indexOf("### lookup1"), report.indexOf("### lookup2"));
+        assertTrue(first.contains("Database.Catalog.Cards") && first.contains("Результат: Heading"), first);
+        assertTrue(first.contains("Code = key1 ← INPUT.XMLNSC.Swatch.Details.Identifier"), first);
+        assertTrue(first.contains("Region = key2 ← 'west'"), first);
+        assertTrue(first.contains("Значение может попасть в XML: /Summary/First"), first);
+        assertTrue(first.contains("Влияет на выбор значения или наличие XML-поля: /Summary/Latest"), first);
+        assertTrue(first.contains("Используется в условии IF: 9:"), first);
+        String second = report.substring(report.indexOf("### lookup2"), report.indexOf("## Ссылки на БД"));
+        assertTrue(second.contains("Связь с итоговым XML или условием в выделенном маппинге не установлена."), second);
+        assertFalse(second.contains("/Summary/First"), second);
+
+        var calls = new ArrayList<String>();
+        InvocationHandler repository = (_, method, args) -> {
+            calls.add(method.getName() + ":" + String.join("/", java.util.Arrays.copyOf(args, args.length,
+                    String[].class)));
+            return switch (method.getName()) {
+                case "lookup1" -> "K1".equals(args[0]) ? "featured" : null;
+                case "lookup2" -> "overwritten";
+                default -> throw new AssertionError(method.getName());
+            };
+        };
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Swatch><Title>t</Title><Details><Identifier>K1</Identifier></Details></Swatch>",
+                        "<Summary><Latest>picked</Latest><First>featured</First></Summary>"),
+                example("<Swatch><Title>t</Title><Details><Identifier>K2</Identifier></Details></Swatch>",
+                        "<Summary><Latest>regular</Latest></Summary>")), repository);
+        assertEquals(List.of("lookup1:K1/west", "lookup2:temp", "lookup1:K2/west", "lookup2:temp"), calls);
+    }
+
+    @Test
+    void reportsTheImmediateRowRecipientWithoutGuessingFinalXmlForAnUnsupportedSelect() throws Exception {
+        var generation = stage("plain");
+        var source = Files.readString(generation.esql());
+        Files.writeString(generation.esql(), source.replace("RETURN TRUE;", """
+                DECLARE matches ROW;
+                SET matches.Items[] = SELECT L.Caption AS Label FROM Database.Labels AS L WHERE L.Code = 'key';
+                RETURN TRUE;
+                """));
+        var report = assertReportOnly(generation);
+        assertTrue(report.contains("Database.Labels AS L WHERE L.Code = 'key'"), report);
+        assertTrue(report.contains("Непосредственный получатель по исходному SET: matches.Items[]"), report);
+        assertTrue(report.contains("назначение в итоговом XML не подтверждено"), report);
+    }
+
     private static Example lookupExample(String key, String title, String kind, String outputTitle,
                                          Map<String, String> environment) throws Exception {
         return new Example(parseXml("""

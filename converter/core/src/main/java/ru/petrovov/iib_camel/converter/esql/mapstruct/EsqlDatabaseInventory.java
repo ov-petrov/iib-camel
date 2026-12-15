@@ -42,13 +42,40 @@ final class EsqlDatabaseInventory {
                         }
                     }
                 }
-                result.add(event(write ? "DB_WRITE" : "DB_REFERENCE", token, source, tokens, start, i,
-                        write ? "Запись в БД вне профиля: Java не генерируется."
-                                : "Ссылка на БД в исходнике. Автоматически перенесены только методы "
-                                        + "из раздела «Интерфейс справочников». Остальное проверьте вручную."));
+                var detail = write ? "Запись в БД вне профиля: Java не генерируется."
+                        : "Ссылка на БД в исходнике. Автоматически перенесены только методы "
+                        + "из раздела «Интерфейс справочников». Для остальных выборок "
+                        + "назначение в итоговом XML не подтверждено; проверьте исходные присваивания.";
+                if (!write && start < i) {
+                    var recipient = directRecipient(source, tokens, start);
+                    if (recipient != null) {
+                        detail += " Непосредственный получатель по исходному SET: " + recipient
+                                + ". Это не доказанная связь с итоговым XML.";
+                    }
+                }
+                result.add(event(write ? "DB_WRITE" : "DB_REFERENCE", token, source, tokens, start, i, detail));
             }
         }
         return result;
+    }
+
+    private static String directRecipient(String source, List<Token> tokens, int select) {
+        int equals = select - 1;
+        while (at(tokens, equals, "(")) {
+            equals--;
+        }
+        if (!at(tokens, equals, "=")) {
+            return null;
+        }
+        for (int i = equals - 1; i >= 0 && !at(tokens, i, ";"); i--) {
+            if (at(tokens, i, "SET") && (i == 0 || !FIELD_SYNTAX.contains(tokens.get(i - 1).text()))) {
+                return source.substring(tokens.get(i).end(), tokens.get(equals).start()).strip();
+            }
+            if (at(tokens, i, "DECLARE") || at(tokens, i, "IF") || at(tokens, i, "WHERE")) {
+                break;
+            }
+        }
+        return null;
     }
 
     private static Event event(String kind, Token location, String source, List<Token> tokens,

@@ -12,13 +12,28 @@ import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentAss
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentBind;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.EnvironmentCreate;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Lookup;
+import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Position;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Program;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Statement;
 import ru.petrovov.iib_camel.converter.esql.mapstruct.EsqlMapping.Value;
 
 public record EsqlLookupPlan(String repositoryType, List<Hook> hooks) {
 
-    public record Hook(String method, Lookup lookup) {
+    public enum UseKind {
+        XML_VALUE, XML_CHOICE, IF, LOOKUP_KEY, UNKNOWN
+    }
+
+    public record Use(UseKind kind, String detail, Position position) {
+    }
+
+    public record Hook(String method, Lookup lookup, List<Use> uses) {
+        public Hook {
+            uses = List.copyOf(uses);
+        }
+
+        Hook(String method, Lookup lookup) {
+            this(method, lookup, List.of());
+        }
     }
 
     public EsqlLookupPlan {
@@ -28,7 +43,13 @@ public record EsqlLookupPlan(String repositoryType, List<Hook> hooks) {
     static EsqlLookupPlan build(Program program, String packageName, String mapperName) {
         var hooks = new ArrayList<Hook>();
         collect(program.statements(), hooks);
-        return new EsqlLookupPlan(packageName + "." + mapperName + "LookupRepository", hooks);
+        if (hooks.isEmpty()) {
+            return new EsqlLookupPlan(packageName + "." + mapperName + "LookupRepository", List.of());
+        }
+        var trace = EsqlLookupTrace.analyze(program.statements());
+        var traced = hooks.stream().map(hook -> new Hook(hook.method(), hook.lookup(),
+                trace.getOrDefault(hook.lookup(), List.of()))).toList();
+        return new EsqlLookupPlan(packageName + "." + mapperName + "LookupRepository", traced);
     }
 
     String simpleName() {
