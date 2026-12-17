@@ -14,18 +14,21 @@ final class EsqlFieldMappings {
 
     final EsqlStringJava strings = new EsqlStringJava();
     private final String inputType;
+    private final EsqlDtoImports imports;
     private final Function<Path, Field> binding;
     private final Set<String> names;
     private final StringBuilder methods = new StringBuilder();
 
-    EsqlFieldMappings(String inputType, Function<Path, Field> binding) {
-        this(inputType, binding, new HashSet<>());
+    EsqlFieldMappings(String inputType, Function<Path, Field> binding, EsqlDtoImports imports) {
+        this(inputType, binding, new HashSet<>(), imports);
     }
 
-    private EsqlFieldMappings(String inputType, Function<Path, Field> binding, Set<String> names) {
+    private EsqlFieldMappings(String inputType, Function<Path, Field> binding, Set<String> names,
+                              EsqlDtoImports imports) {
         this.inputType = inputType;
         this.binding = binding;
         this.names = names;
+        this.imports = imports;
     }
 
     static String target(Field field) {
@@ -144,17 +147,17 @@ final class EsqlFieldMappings {
             out.append(", nullValuePropertyMappingStrategy = org.mapstruct.NullValuePropertyMappingStrategy.IGNORE");
         }
         out.append(")\n");
-        var nested = new EsqlFieldMappings(sourceParent.javaType(), relativeSources::get, names);
+        var nested = new EsqlFieldMappings(sourceParent.javaType(), relativeSources::get, names, imports);
         methods.append("\n    @Named(").append(stringLiteral(name)).append(")\n")
                 .append("    @BeanMapping(ignoreByDefault = true)\n");
         nested.appendGrouped(methods, relativeTargets, updating, false);
         methods.append("    protected abstract ");
         if (updating) {
-            methods.append("void ").append(name).append('(').append(sourceParent.javaType())
-                    .append(" input, @MappingTarget ").append(targetParent.javaType()).append(" target);\n");
+            methods.append("void ").append(name).append('(').append(imports.reference(sourceParent.javaType()))
+                    .append(" input, @MappingTarget ").append(imports.reference(targetParent.javaType())).append(" target);\n");
         } else {
-            methods.append(targetParent.javaType()).append(' ').append(name).append('(')
-                    .append(sourceParent.javaType()).append(" input);\n");
+            methods.append(imports.reference(targetParent.javaType())).append(' ').append(name).append('(')
+                    .append(imports.reference(sourceParent.javaType())).append(" input);\n");
         }
         methods.append(nested.methods());
         return true;
@@ -194,8 +197,9 @@ final class EsqlFieldMappings {
     private void namedMethod(String name, Field target, List<Statement> rules, Field scalar) {
         var type = target.steps().getLast().javaType();
         methods.append("\n    @Named(").append(stringLiteral(name)).append(")\n")
-            .append("    protected ").append(type).append(' ').append(name).append('(')
-            .append(scalar == null ? inputType + " input" : scalar.steps().getLast().javaType() + " value")
+            .append("    protected ").append(imports.reference(type)).append(' ').append(name).append('(')
+            .append(scalar == null ? imports.reference(inputType) + " input"
+                    : imports.reference(scalar.steps().getLast().javaType()) + " value")
             .append(") {\n");
         if (rules.getLast() instanceof Assign assign && assign.value() instanceof Coalesce coalesce) {
             appendCoalesce(coalesce, scalar);
@@ -307,6 +311,7 @@ final class EsqlFieldMappings {
                 header.append("import org.mapstruct.").append(annotation).append(";\n");
             }
         }
+        imports.appendTo(header);
         return header.append('\n').append(code).toString();
     }
 

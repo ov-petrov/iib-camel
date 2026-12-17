@@ -35,8 +35,9 @@ final class EsqlLoopGenerator {
 
     private record Collection(Cursor parent, List<QName> path, NodeStep binding) {
 
-        String read() {
-            return "items(" + parent.java() + ", " + getter(parent, binding) + ")";
+        String read(EsqlDtoImports imports) {
+            return "items(" + parent.java() + ", " + imports.reference(parent.javaType())
+                    + "::" + binding.getter() + ")";
         }
 
         Cursor item(String java) {
@@ -77,6 +78,7 @@ final class EsqlLoopGenerator {
     private boolean usesEnvironment;
     private boolean usesStrings;
     private String scalarType;
+    private EsqlDtoImports imports;
     private int sequence;
 
     private EsqlLoopGenerator(Model source, Model target, Set<String> environmentKeys) {
@@ -92,14 +94,15 @@ final class EsqlLoopGenerator {
 
     private String render(Program program, String packageName, String mapperName) {
         scalarType = mapperName + "ScalarValue";
+        imports = new EsqlDtoImports(packageName, mapperName, source.javaType(), target.javaType());
         statements(program.statements(), new Scope(), "        ");
         String body = code.toString();
         code.setLength(0);
-        line("", "package " + packageName + ";");
-        line("", "");
         line("", "@org.mapstruct.Mapper");
         line("", "public abstract class " + mapperName + " {");
-        line("    ", "public final " + target.javaType() + " map(" + source.javaType() + " input) {");
+        String inputType = imports.reference(source.javaType());
+        String outputType = imports.reference(target.javaType());
+        line("    ", "public final " + outputType + " map(" + inputType + " input) {");
         if (usesEnvironment) {
             if (mapperName.equals("WorkEnvironment")) {
                 throw new IllegalArgumentException("Mapper name conflicts with generated WorkEnvironment class");
@@ -107,12 +110,12 @@ final class EsqlLoopGenerator {
             line("        ", "return map(input, java.util.Map.of());");
             line("    ", "}");
             line("", "");
-            line("    ", "public final " + target.javaType() + " map(" + source.javaType() + " input, "
+            line("    ", "public final " + outputType + " map(" + inputType + " input, "
                     + "java.util.Map<java.lang.String, java.lang.String> environment) {");
             line("        ", "var workEnvironment = new WorkEnvironment(environment);");
         }
         line("        ", "java.util.Objects.requireNonNull(input, \"input\");");
-        line("        ", "var target = new " + target.javaType() + "();");
+        line("        ", "var target = new " + outputType + "();");
         code.append(body);
         if (writes.isEmpty() && rowMethods.isEmpty()
             && program.statements().stream().noneMatch(EsqlLoopGenerator::containsAppend)) {
@@ -131,7 +134,9 @@ final class EsqlLoopGenerator {
         }
         code.append(HELPERS);
         line("", "}");
-        return code.toString();
+        var header = new StringBuilder("package ").append(packageName).append(";\n\n");
+        imports.appendTo(header);
+        return header.append('\n').append(code).toString();
     }
 
     private static boolean containsAppend(Statement statement) {
@@ -217,7 +222,7 @@ final class EsqlLoopGenerator {
         var item = local("item");
         var inner = scope.child();
         inner.references().put(loop.item(), repeated.item(item));
-        line(indent, "for (var " + item + " : " + repeated.read() + ") {");
+        line(indent, "for (var " + item + " : " + repeated.read(imports) + ") {");
         var empty = environment.copy();
         statements(loop.body(), inner, indent + "    ");
         environment.merge(empty, loop.position());
@@ -229,7 +234,7 @@ final class EsqlLoopGenerator {
         line(indent, "int " + count + " = 0;");
         line(indent, "do {");
         line(indent + "    ", "if (++" + count + " > 1_000_000) {");
-        line(indent + "        ", "throw new IllegalStateException("
+        line(indent + "        ", "throw new java.lang.IllegalStateException("
                 + literal(location(loop.position()) + " REPEAT did not finish in 1,000,000 iterations") + ");");
         line(indent + "    ", "}");
         statements(loop.body(), scope.child(), indent + "    ");
@@ -294,12 +299,12 @@ final class EsqlLoopGenerator {
         line(indent, "var " + list + " = " + parent.java() + "." + binding.getter() + "();");
         if (binding.maxOccurs() >= 0) {
             line(indent, "if (" + list + ".size() >= " + binding.maxOccurs() + ") {");
-            line(indent + "    ", "throw new IllegalStateException("
+            line(indent + "    ", "throw new java.lang.IllegalStateException("
                     + literal(location(append.position()) + " CREATE LASTCHILD exceeds XSD maxOccurs for " + path)
                     + ");");
             line(indent, "}");
         }
-        line(indent, list + ".add(new " + binding.javaType() + "());");
+        line(indent, list + ".add(new " + imports.reference(binding.javaType()) + "());");
     }
 
     private boolean requiredInput(Ref reference, Scope scope) {
@@ -402,9 +407,9 @@ final class EsqlLoopGenerator {
         }
         String method = local("mapRow");
         String inputs = first.source().java() + (context == null ? "" : ", " + context.java());
-        String parameters = first.source().javaType() + " " + first.source().java();
+        String parameters = imports.reference(first.source().javaType()) + " " + first.source().java();
         if (context != null) {
-            parameters += ", @org.mapstruct.Context " + context.javaType() + " " + context.java();
+            parameters += ", @org.mapstruct.Context " + imports.reference(context.javaType()) + " " + context.java();
         }
         line(indent, method + "(" + inputs + ", " + first.target().java() + ");");
         rowMethods.append("\n    @org.mapstruct.BeanMapping(ignoreByDefault = true)\n");
@@ -422,7 +427,7 @@ final class EsqlLoopGenerator {
             rowMethods.append(")\n");
         }
         rowMethods.append("    protected abstract void ").append(method).append("(").append(parameters)
-            .append(", @org.mapstruct.MappingTarget ").append(first.target().javaType()).append(" target);\n")
+            .append(", @org.mapstruct.MappingTarget ").append(imports.reference(first.target().javaType())).append(" target);\n")
             .append(qualifiers);
         return end - 1;
     }
@@ -518,8 +523,8 @@ final class EsqlLoopGenerator {
             } else if (index != null) {
                 throw error(reference.position(), "Index on a singleton XSD element: " + path);
             } else if (ensure && !STRING.equals(binding.javaType())) {
-                access = "ensure(" + result.java() + ", " + get + ", " + result.javaType() + "::"
-                        + binding.setter() + ", " + binding.javaType() + "::new)";
+                access = "ensure(" + result.java() + ", " + get + ", " + imports.reference(result.javaType()) + "::"
+                        + binding.setter() + ", " + imports.reference(binding.javaType()) + "::new)";
             } else {
                 access = "child(" + result.java() + ", " + get + ")";
             }
@@ -588,7 +593,7 @@ final class EsqlLoopGenerator {
             case Variable variable -> variable(scope, variable.symbol(), position);
             case CharacterVariable variable -> variable(scope, variable.symbol(), position);
             case Cardinality cardinality -> new Expression("(long) "
-                    + collection(cardinality.collection(), scope).read() + ".size()", Type.INTEGER);
+                    + collection(cardinality.collection(), scope).read(imports) + ".size()", Type.INTEGER);
             case Read read -> {
                 var cursor = cursor(read.path(), scope, false);
                 if (!STRING.equals(cursor.javaType())) {
@@ -671,7 +676,7 @@ final class EsqlLoopGenerator {
                     + "org.mapstruct.NullValuePropertyMappingStrategy.SET_TO_NULL)");
             line("    ", "@org.mapstruct.Mapping(target = " + literal(key.property()) + ", source = \"value\")");
             line("    ", "protected abstract void " + entry.getValue() + "(" + scalarType + " scalar, "
-                    + "@org.mapstruct.MappingTarget " + key.owner() + " target);");
+                    + "@org.mapstruct.MappingTarget " + imports.reference(key.owner()) + " target);");
         }
         if (!writes.isEmpty()) {
             line("", "");
@@ -712,8 +717,8 @@ final class EsqlLoopGenerator {
         return new Ref(ref.position(), ref.root(), ref.symbol(), ref.steps().subList(0, size));
     }
 
-    private static String getter(Cursor cursor, NodeStep step) {
-        return cursor.javaType() + "::" + step.getter();
+    private String getter(Cursor cursor, NodeStep step) {
+        return imports.reference(cursor.javaType()) + "::" + step.getter();
     }
 
     private static QName name(Segment segment) {
@@ -784,7 +789,7 @@ final class EsqlLoopGenerator {
 
             private static <T> T at(java.util.List<T> items, java.lang.Long index, java.lang.String message) {
                 if (index == null || index < 1L) {
-                    throw new IllegalStateException(message);
+                    throw new java.lang.IllegalStateException(message);
                 }
                 return index <= items.size() ? items.get(index.intValue() - 1) : null;
             }
@@ -805,14 +810,14 @@ final class EsqlLoopGenerator {
 
             private static <T> T requireReference(T value, java.lang.String message) {
                 if (value == null) {
-                    throw new IllegalStateException(message);
+                    throw new java.lang.IllegalStateException(message);
                 }
                 return value;
             }
 
             private static void checkOccurs(int size, int min, int max, java.lang.String message) {
                 if (size < min || max >= 0 && size > max) {
-                    throw new IllegalStateException(message);
+                    throw new java.lang.IllegalStateException(message);
                 }
             }
 
@@ -837,7 +842,7 @@ final class EsqlLoopGenerator {
                     case "le" -> order <= 0;
                     case "gt" -> order > 0;
                     case "ge" -> order >= 0;
-                    default -> throw new IllegalArgumentException(operation);
+                    default -> throw new java.lang.IllegalArgumentException(operation);
                 };
             }
 

@@ -35,6 +35,7 @@ public final class EsqlDraftMapStruct {
     private boolean inferredNamespaces;
     private final Map<EsqlMapping.Path, Field> resolved = new LinkedHashMap<>();
     private final EsqlFieldMappings mappings;
+    private final EsqlDtoImports imports;
     private final StringBuilder mappingMethods = new StringBuilder();
     private int blockNumber;
 
@@ -43,7 +44,9 @@ public final class EsqlDraftMapStruct {
         this.mapper = mapper;
         this.input = input;
         this.output = output;
-        mappings = new EsqlFieldMappings(input.javaType(), path -> EsqlXsdMapStructGenerator.Field.from(field(path)));
+        imports = new EsqlDtoImports(packageName, mapper, input.javaType(), output.javaType());
+        mappings = new EsqlFieldMappings(input.javaType(), path -> EsqlXsdMapStructGenerator.Field.from(field(path)),
+                imports);
     }
 
     public static Summary generate(String esql, Path sourceSchema, Path targetSchema, QName sourceRoot,
@@ -65,7 +68,7 @@ public final class EsqlDraftMapStruct {
             var sourceDto = XsdDtoModel.generateDraft(sourceSchema, sourceRoot, packageName + ".source", inputSources,
                     diagnostics);
             var targetDto = XsdDtoModel.generateDraft(targetSchema, targetRoot, packageName + ".target", outputSources,
-                    diagnostics);
+                    diagnostics, sourceDto);
             var generator = new EsqlDraftMapStruct(packageName, mapper, sourceDto, targetDto);
             var regions = generator.bind(EsqlDraftPlanner.plan(esql));
             String java = generator.render(regions);
@@ -325,8 +328,8 @@ public final class EsqlDraftMapStruct {
         int phaseNumber = 0;
         for (var phase : phases(regions)) {
             String name = ++phaseNumber == 1 ? "mapDraft" : "mapDraftPhase" + phaseNumber;
-            source.append("    public final ").append(output.javaType()).append(' ').append(name).append('(')
-                    .append(input.javaType()).append(" input) {\n")
+            source.append("    public final ").append(imports.reference(output.javaType())).append(' ').append(name).append('(')
+                    .append(imports.reference(input.javaType())).append(" input) {\n")
                 .append("        java.util.Objects.requireNonNull(input, \"input\");\n");
             var block = new ArrayList<Statement>();
             boolean updating = false;
@@ -375,7 +378,7 @@ public final class EsqlDraftMapStruct {
         var groups = mappings.group(block);
         if (groups.isEmpty()) {
             if (!updating) {
-                source.append(indent).append("var target = new ").append(output.javaType()).append("();\n");
+                source.append(indent).append("var target = new ").append(imports.reference(output.javaType())).append("();\n");
             }
             return;
         }
@@ -398,12 +401,12 @@ public final class EsqlDraftMapStruct {
         mappingMethods.append("    protected abstract ");
         if (updating) {
             mappingMethods.append("void ").append(method).append("(")
-                .append(input.javaType()).append(" input, @MappingTarget ").append(output.javaType())
+                .append(imports.reference(input.javaType())).append(" input, @MappingTarget ").append(imports.reference(output.javaType()))
                 .append(" target);\n");
             tree.update(source, indent, method);
         } else {
-            mappingMethods.append(output.javaType()).append(" ").append(method)
-                .append("(").append(input.javaType()).append(" input);\n");
+            mappingMethods.append(imports.reference(output.javaType())).append(" ").append(method)
+                .append("(").append(imports.reference(input.javaType())).append(" input);\n");
             source.append(indent).append("var target = ").append(method).append("(input);\n")
                 .append(tree.cleanup());
         }
@@ -460,8 +463,8 @@ public final class EsqlDraftMapStruct {
                 .append("        if (replacement").append(n).append(" != null) {\n")
                 .append("            target = replacement").append(n).append(";\n")
                 .append("        }\n");
-        hooks.append("\n    protected ").append(output.javaType()).append(" todo").append(n).append('(')
-                .append(input.javaType()).append(" input, ").append(output.javaType()).append(" current) {\n")
+        hooks.append("\n    protected ").append(imports.reference(output.javaType())).append(" todo").append(n).append('(')
+                .append(imports.reference(input.javaType())).append(" input, ").append(imports.reference(output.javaType())).append(" current) {\n")
                 .append("        // TODO ESQL ").append(region.location()).append(" [")
                 .append(region.construct()).append("]: ").append(region.todo()).append('\n')
                 .append("        return null;\n    }\n");
@@ -469,7 +472,7 @@ public final class EsqlDraftMapStruct {
             source.append("        if (!continueAfter").append(n).append("(input, target)) {\n")
                     .append("            return target;\n        }\n");
             hooks.append("\n    protected boolean continueAfter").append(n).append('(')
-                    .append(input.javaType()).append(" input, ").append(output.javaType()).append(" current) {\n")
+                    .append(imports.reference(input.javaType())).append(" input, ").append(imports.reference(output.javaType())).append(" current) {\n")
                     .append("        // TODO ESQL ").append(region.location()).append(" [")
                     .append(region.construct()).append("]: Return false if the original branch exits here.\n")
                     .append("        return true;\n    }\n");

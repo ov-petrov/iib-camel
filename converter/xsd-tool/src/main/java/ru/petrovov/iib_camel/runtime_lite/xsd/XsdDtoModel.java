@@ -49,23 +49,36 @@ public final class XsdDtoModel {
 
     public static Model generate(Path schema, QName preferredRoot, String packageName, Path destination,
                                  PrintWriter diagnostics, boolean allowCollections) throws Exception {
-        return generate(schema, preferredRoot, packageName, destination, diagnostics, allowCollections, false);
+        return generate(schema, preferredRoot, packageName, destination, diagnostics, allowCollections, null);
+    }
+
+    public static Model generate(Path schema, QName preferredRoot, String packageName, Path destination,
+                                 PrintWriter diagnostics, boolean allowCollections, Model source) throws Exception {
+        return generate(schema, preferredRoot, packageName, destination, diagnostics, allowCollections, false, source);
     }
 
     public static Model generateDraft(Path schema, QName preferredRoot, String packageName, Path destination,
                                       PrintWriter diagnostics) throws Exception {
-        return generate(schema, preferredRoot, packageName, destination, diagnostics, true, true);
+        return generateDraft(schema, preferredRoot, packageName, destination, diagnostics, null);
+    }
+
+    public static Model generateDraft(Path schema, QName preferredRoot, String packageName, Path destination,
+                                      PrintWriter diagnostics, Model source) throws Exception {
+        return generate(schema, preferredRoot, packageName, destination, diagnostics, true, true, source);
     }
 
     private static Model generate(Path schema, QName preferredRoot, String packageName, Path destination,
-                                  PrintWriter diagnostics, boolean allowCollections, boolean draft) throws Exception {
+                                  PrintWriter diagnostics, boolean allowCollections, boolean draft, Model source)
+            throws Exception {
         Objects.requireNonNull(diagnostics, "diagnostics");
         if (packageName == null || !SourceVersion.isName(packageName, SourceVersion.RELEASE_21)) {
             throw new IllegalArgumentException("Expected a valid Java package name");
         }
         var inputs = SchemaInputs.load(schema);
         QName root = selectRoot(inputs.roots(), preferredRoot);
-        return new DtoGenerator().generate(inputs, packageName, destination, diagnostics,
+        String otherRootSimpleName = source == null ? null
+                : source.javaType().substring(source.javaType().lastIndexOf('.') + 1);
+        return new DtoGenerator().generate(inputs, packageName, destination, diagnostics, root, otherRootSimpleName,
                 (binding, outline) -> inspect(binding, outline, root, allowCollections, draft));
     }
 

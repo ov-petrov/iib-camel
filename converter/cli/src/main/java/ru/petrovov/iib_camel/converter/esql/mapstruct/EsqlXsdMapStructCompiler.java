@@ -72,7 +72,7 @@ public final class EsqlXsdMapStructCompiler {
             var source = XsdDtoModel.generate(sourceSchema, sourceRoot, packageName + ".source", sourceDto,
                     diagnostics, iterative);
             var result = XsdDtoModel.generate(targetSchema, targetRoot, packageName + ".target", targetDto,
-                    diagnostics, iterative);
+                    diagnostics, iterative, source);
 
             String generated;
             Set<String> environmentKeys;

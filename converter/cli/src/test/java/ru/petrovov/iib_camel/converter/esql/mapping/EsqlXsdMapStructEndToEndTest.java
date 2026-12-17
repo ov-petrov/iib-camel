@@ -13,6 +13,7 @@ import org.w3c.dom.Element;
 import org.xml.sax.SAXException;
 import picocli.CommandLine;
 import ru.petrovov.iib_camel.converter.cli.EsqlMapStructCommand;
+import ru.petrovov.iib_camel.runtime_lite.xsd.XsdDtoModel;
 
 import javax.tools.DiagnosticCollector;
 import javax.tools.JavaFileObject;
@@ -88,6 +89,64 @@ class EsqlXsdMapStructEndToEndTest {
         var result = generate(generation);
         assertEquals(0, result.exitCode(), result.diagnostics());
         assertGeneratedMapping(generation, "plain", false, "featured", "standard");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"strict", "--split-flow", "--draft-mapper"})
+    void suffixesCollidingJavaRootNamesWithoutChangingXml(String mode) throws Exception {
+        var xsd = """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:root:%1$s"
+                           elementFormDefault="qualified">
+                  <xs:element name="Document"><xs:complexType><xs:sequence>
+                    <xs:element name="Details"><xs:complexType><xs:sequence>
+                      <xs:element name="%2$s" type="xs:string"/>
+                    </xs:sequence></xs:complexType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """;
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE RootNames CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE src NAMESPACE 'urn:root:input';
+                  DECLARE dst NAMESPACE 'urn:root:output';
+                  SET OutputRoot.XMLNSC.dst:Document.dst:Details.dst:Caption =
+                      InputRoot.XMLNSC.src:Document.src:Details.src:Value;
+                  RETURN TRUE;
+                END; END MODULE;
+                """, xsd.formatted("input", "Value"), xsd.formatted("output", "Caption"));
+        var result = mode.equals("strict") ? generate(generation) : generate(generation, mode);
+        assertEquals(0, result.exitCode(), result.diagnostics());
+
+        var manifest = new Properties();
+        try (var reader = Files.newBufferedReader(generation.output().resolve("mapping.properties"))) {
+            manifest.load(reader);
+        }
+        String inputName = property(manifest, "inputType");
+        String outputName = property(manifest, "outputType");
+        assertTrue(inputName.endsWith(".source.Document"), inputName);
+        assertTrue(outputName.endsWith(".target.Document2"), outputName);
+        assertTrue(Files.isRegularFile(generation.output().resolve(outputName.replace('.', '/') + ".java")));
+        String mapperName = property(manifest, "mapper");
+        var mapperSource = Files.readString(generation.output().resolve(mapperName.replace('.', '/') + ".java"));
+        assertTrue(mapperSource.contains("import " + inputName + ";"), mapperSource);
+        assertTrue(mapperSource.contains("import " + outputName + ";"), mapperSource);
+        var inputXml = parseXml("<Document xmlns='urn:root:input'><Details><Value>Sky</Value></Details></Document>");
+        var expected = parseXml("<Document xmlns='urn:root:output'><Details><Caption>Sky</Caption></Details></Document>");
+        try (var loader = compile(generation.output())) {
+            var input = loader.loadClass(inputName);
+            var output = loader.loadClass(outputName);
+            var type = loader.loadClass(mapperName + "Impl");
+            String entry = manifest.getProperty("entryPoint", "map");
+            var context = JAXBContext.newInstance(input, output);
+            var unmarshaller = context.createUnmarshaller();
+            unmarshaller.setSchema(schema(generation.source()));
+            var value = unmarshaller.unmarshal(new DOMSource(inputXml), input);
+            var mapped = type.getMethod(entry, input).invoke(type.getConstructor().newInstance(), value.getValue());
+            var marshaller = context.createMarshaller();
+            marshaller.setSchema(schema(generation.target()));
+            var actual = new DOMResult();
+            marshaller.marshal(mapped, actual);
+            assertXml(expected, (Document) actual.getNode());
+        }
     }
 
     @Test
@@ -1085,7 +1144,7 @@ class EsqlXsdMapStructEndToEndTest {
         assertTrue(java.contains("// TODO ESQL 3:3 [CALL]"), java);
         assertTrue(java.contains("// TODO ESQL 10:3 [SET]"), java);
         assertTrue(java.contains("// TODO ESQL 11:3 [SET]"), java);
-        assertTrue(java.contains("protected ru.petrovov.iib_camel.esql.generated.target.Out todo1("), java);
+        assertTrue(java.contains("protected Out todo1("), java);
         assertTrue(java.contains("return null;"), java);
         assertFalse(java.contains("fixture-literal"), java);
         assertFalse(java.contains("Calculate("), java);
@@ -1338,9 +1397,16 @@ class EsqlXsdMapStructEndToEndTest {
 
     void assertDraftXml(Generation generation, QName source, QName targetName, Example... examples)
             throws Exception {
+        assertDraftXml(generation, source, targetName,
+                "ru.petrovov.iib_camel.esql.generated.source." + source.getLocalPart(),
+                "ru.petrovov.iib_camel.esql.generated.target." + targetName.getLocalPart(), examples);
+    }
+
+    private void assertDraftXml(Generation generation, QName source, QName targetName,
+                                String inputJavaType, String outputJavaType, Example... examples) throws Exception {
         try (var loader = compile(generation.output())) {
-            var inputType = loader.loadClass("ru.petrovov.iib_camel.esql.generated.source." + source.getLocalPart());
-            var outputType = loader.loadClass("ru.petrovov.iib_camel.esql.generated.target." + targetName.getLocalPart());
+            var inputType = loader.loadClass(inputJavaType);
+            var outputType = loader.loadClass(outputJavaType);
             var type = loader.loadClass("ru.petrovov.iib_camel.esql.generated.EsqlMapperDraftImpl");
             var mapper = type.getConstructor().newInstance();
             var map = type.getMethod("mapDraft", inputType);
@@ -1403,9 +1469,50 @@ class EsqlXsdMapStructEndToEndTest {
         assertFalse(java.contains("@Mapping(target = \"panel.presentation.credit.caption\""), java);
         for (String type : List.of("Panel", "Presentation", "Credit", "Configuration")) {
             assertTrue(java.lines().anyMatch(line -> line.contains("abstract ") && line.contains("." + type)
-                    && line.contains("ru.petrovov.iib_camel.esql.generated.source.") && line.contains("ru.petrovov.iib_camel.esql.generated.target.")
-                    && line.substring(line.indexOf("ru.petrovov.iib_camel.esql.generated.source.")).contains("." + type)), java);
+                    && line.contains("Exhibit.Panel") && line.contains("CatalogEntry.Panel")
+                    && line.substring(line.indexOf("Exhibit.Panel")).contains("." + type)), java);
         }
+    }
+
+    @Test
+    void draftMapperMovesBetweenPackagesByChangingOnlyRootImports() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Gallery CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE origin REFERENCE TO InputRoot.XMLNSC.Exhibit;
+                  DECLARE dest REFERENCE TO OutputRoot.XMLNSC.CatalogEntry;
+                  SET dest.Panel.Presentation.Credit.Caption = origin.Panel.Presentation.Credit."Display-Text";
+                  SET dest.Panel.Presentation.Credit.Role = origin.Panel.Presentation.Credit.Role;
+                  RETURN TRUE;
+                END; END MODULE;
+                """, nestedDtoSchema("Exhibit", "Display-Text"), nestedDtoSchema("CatalogEntry", "Caption"));
+        var result = generate(generation, "--draft-mapper");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var relativeMapper = Path.of("ru/petrovov/iib_camel/esql/generated/EsqlMapperDraft.java");
+        var java = Files.readString(generation.output().resolve(relativeMapper));
+        String sourceImport = "import ru.petrovov.iib_camel.esql.generated.source.Exhibit;";
+        String targetImport = "import ru.petrovov.iib_camel.esql.generated.target.CatalogEntry;";
+        assertTrue(java.contains(sourceImport) && java.contains(targetImport), java);
+        var body = java.substring(java.indexOf("@Mapper"));
+        assertTrue(body.contains("Exhibit.Panel.Presentation.Credit") &&
+                body.contains("CatalogEntry.Panel.Presentation.Credit"), java);
+        assertFalse(body.contains("ru.petrovov.iib_camel.esql.generated"), java);
+
+        var imported = Files.createDirectory(temporary.resolve("relocated"));
+        var diagnostics = new PrintWriter(new StringWriter());
+        var source = new QName("Exhibit");
+        var target = new QName("CatalogEntry");
+        XsdDtoModel.generateDraft(generation.source(), source, "example.input", imported.resolve("input"), diagnostics);
+        XsdDtoModel.generateDraft(generation.target(), target, "example.output", imported.resolve("output"), diagnostics);
+        var file = imported.resolve(relativeMapper);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, java.replace(sourceImport, "import example.input.Exhibit;")
+                .replace(targetImport, "import example.output.CatalogEntry;"));
+        assertDraftXml(new Generation(generation.esql(), generation.source(), generation.target(), imported),
+                source, target, "example.input.Exhibit", "example.output.CatalogEntry",
+                example("<Exhibit><Panel><Presentation><Credit><Display-Text>Dusk</Display-Text><Role/>"
+                                + "</Credit></Presentation></Panel></Exhibit>",
+                        "<CatalogEntry><Panel><Presentation><Credit><Caption>Dusk</Caption><Role/>"
+                                + "</Credit></Presentation></Panel></CatalogEntry>"));
     }
 
     private static String nestedDtoSchema(String root, String caption) {

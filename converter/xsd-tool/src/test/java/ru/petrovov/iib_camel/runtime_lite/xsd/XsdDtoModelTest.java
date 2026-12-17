@@ -106,6 +106,42 @@ class XsdDtoModelTest {
     }
 
     @Test
+    void detectsActualNamedBindingAndSkipsExistingDtoNestedAndFactoryNames() throws Exception {
+        var schema = write("""
+                <xs:complexType name="Document2"><xs:sequence>
+                  <xs:element name="value" type="xs:string"/>
+                </xs:sequence></xs:complexType>
+                <xs:complexType name="Document4Document3"><xs:sequence>
+                  <xs:element name="value" type="xs:string"/>
+                </xs:sequence></xs:complexType>
+                <xs:complexType name="Document"><xs:sequence>
+                  <xs:element name="entry" type="r:Document2"/>
+                  <xs:element name="other" type="r:Document4Document3"/>
+                  <xs:element name="document3"><xs:complexType><xs:sequence>
+                    <xs:element name="note" type="xs:string"/>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:sequence></xs:complexType>
+                <xs:element name="Record" type="r:Document"/>
+                <xs:element name="Alternate" type="r:Document"/>
+                """);
+        var source = XsdDtoModel.generate(schema, ROOT, "sample.source", temporary.resolve("source"), diagnostics());
+        assertEquals("sample.source.Document", source.javaType());
+
+        var out = temporary.resolve("target");
+        var target = XsdDtoModel.generate(schema, OTHER, DTO_PACKAGE, out, diagnostics(), false, source);
+        assertEquals(OTHER, target.root());
+        assertEquals("sample.model.Document5", target.javaType());
+        var field = target.fields().get(List.of(OTHER, new QName(NS, "document3"), new QName(NS, "note")));
+        assertEquals("sample.model.Document5.Document3", field.steps().getFirst().javaType());
+        assertTrue(Files.isRegularFile(out.resolve("sample/model/Document2.java")));
+        var dto = Files.readString(out.resolve("sample/model/Document5.java"));
+        assertTrue(dto.contains("@XmlType(name = \"Document\""), dto);
+        var factory = Files.readString(out.resolve("sample/model/ObjectFactory.java"));
+        assertTrue(factory.contains("name = \"Alternate\""), factory);
+        assertTrue(factory.contains("JAXBElement<Document5> createAlternate("), factory);
+    }
+
+    @Test
     void exposesRepeatedStringsAndComplexRowsBelowAnOptionalContainer() throws Exception {
         var schema = write("""
                 <xs:element name="Record">

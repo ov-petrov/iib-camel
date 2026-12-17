@@ -37,6 +37,7 @@ public final class EsqlXsdMapStructGenerator {
     private final EsqlLookupPlan lookups;
     private final Map<Lookup, String> lookupMethods = new LinkedHashMap<>();
     private final EsqlFieldMappings mappings;
+    private final EsqlDtoImports imports;
     private final Map<String, String> rows = new LinkedHashMap<>();
     private boolean workspace;
     private final Map<String, String> characterLocals = new LinkedHashMap<>();
@@ -44,12 +45,14 @@ public final class EsqlXsdMapStructGenerator {
 
     private EsqlXsdMapStructGenerator(String inputType, String outputType,
                                       Map<Path, Field> inputBindings, Map<Path, Field> outputBindings,
-                                      Map<Assign, XsdSubtreeCopy> copies, EsqlLookupPlan lookups) {
+                                      Map<Assign, XsdSubtreeCopy> copies, EsqlLookupPlan lookups,
+                                      EsqlDtoImports imports) {
         this.copies = copies;
         this.lookups = lookups;
         lookups.hooks().forEach(hook -> lookupMethods.put(hook.lookup(), hook.method()));
         this.outputType = outputType;
-        mappings = new EsqlFieldMappings(inputType, bindings::get);
+        this.imports = imports;
+        mappings = new EsqlFieldMappings(inputType, bindings::get, imports);
 
         for (var entry : ordered(inputBindings, Root.INPUT)) {
             bindings.put(entry.getKey(), entry.getValue());
@@ -78,7 +81,8 @@ public final class EsqlXsdMapStructGenerator {
         }
         requireType(inputType);
         requireType(outputType);
-        return new EsqlXsdMapStructGenerator(inputType, outputType, input, output, copies, lookups)
+        var imports = new EsqlDtoImports(packageName, mapperName, inputType, outputType);
+        return new EsqlXsdMapStructGenerator(inputType, outputType, input, output, copies, lookups, imports)
                 .render(program, packageName, mapperName, inputType, environment);
     }
 
@@ -147,8 +151,8 @@ public final class EsqlXsdMapStructGenerator {
         var ordered = select(program.statements(), false);
         String valuesType = mapperName + "Values";
         boolean hasValues = !computed.isEmpty();
-        source.append("    public final ").append(outputType).append(" map(")
-                .append(inputType).append(" input")
+        source.append("    public final ").append(imports.reference(outputType)).append(" map(")
+                .append(imports.reference(inputType)).append(" input")
                 .append(environment ? ", java.util.Map<java.lang.String, java.lang.String> environment" : "")
                 .append(lookupMethods.isEmpty() ? "" : ", " + lookups.repositoryType() + " lookups")
                 .append(") {\n")
@@ -185,8 +189,8 @@ public final class EsqlXsdMapStructGenerator {
         computed.forEach((path, member) -> source.append("    @Mapping(target = \"")
             .append(EsqlFieldMappings.target(bindings.get(path))).append("\", source = \"computed.")
             .append(member).append("\")\n"));
-        source.append("    protected abstract ").append(outputType).append(" mapFields(")
-            .append(inputType).append(" input").append(hasValues ? ", " + valuesType + " computed" : "")
+        source.append("    protected abstract ").append(imports.reference(outputType)).append(" mapFields(")
+            .append(imports.reference(inputType)).append(" input").append(hasValues ? ", " + valuesType + " computed" : "")
             .append(");\n").append(mappings.methods());
 
         if (workspace) {
