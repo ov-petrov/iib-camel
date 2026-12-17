@@ -10,12 +10,12 @@
 
     <files>
         <file>
-            <source>${converter.legal.directory}/apache-2.0.txt</source>
+            <source>${project.build.outputDirectory}/META-INF/LICENSE</source>
             <outputDirectory>META-INF</outputDirectory>
             <destName>LICENSE</destName>
         </file>
         <file>
-            <source>${converter.legal.directory}/attribution.txt</source>
+            <source>${project.build.outputDirectory}/META-INF/NOTICE</source>
             <outputDirectory>META-INF</outputDirectory>
             <destName>NOTICE</destName>
         </file>

@@ -30,6 +30,9 @@ java -jar cli/target/converter.jar analyze --inventory \
 - [Примеры команды analyze](examples/analyze/README.ru.md)
 - [Лицензия](legal/apache-2.0.txt) · [Уведомления об авторских правах](legal/attribution.txt)
 
+При сборке из репозитория в артефакты попадают корневые `LICENSE` и `NOTICE`.
+Отдельная копия использует идентичные файлы по ссылкам выше; CI проверяет их совпадение.
+
 ### Кириллица в консоли Windows
 
 CLI использует кодировки стандартных потоков JVM (для вывода и ошибок отдельно).

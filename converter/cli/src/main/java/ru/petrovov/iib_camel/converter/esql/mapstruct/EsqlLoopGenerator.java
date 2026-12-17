@@ -184,7 +184,7 @@ final class EsqlLoopGenerator {
                     if (assign.value() instanceof NullValue) {
                         environment.delete(assign.path(), assign.position());
                     } else {
-                        environment.write(assign.path(), assign.position(), definitelyPresent(assign.value()));
+                        environment.write(assign.path(), assign.position(), definitelyPresent(assign.value(), ignored -> false));
                     }
                     line(indent, "workEnvironment.write(" + value + ", " + arguments(assign.path()) + ");");
                 }
@@ -192,12 +192,13 @@ final class EsqlLoopGenerator {
         }
     }
 
-    private static boolean definitelyPresent(Value value) {
+    private static boolean definitelyPresent(Value value, java.util.function.Predicate<Ref> requiredInput) {
         return switch (value) {
             case Text ignored -> true;
-            case Coalesce coalesce -> coalesce.arguments().stream().anyMatch(EsqlLoopGenerator::definitelyPresent);
-            case Trim trim -> definitelyPresent(trim.source());
-            case Substring substring -> definitelyPresent(substring.source());
+            case Coalesce coalesce -> coalesce.arguments().stream().anyMatch(item -> definitelyPresent(item, requiredInput));
+            case Trim trim -> definitelyPresent(trim.source(), requiredInput);
+            case Substring substring -> definitelyPresent(substring.source(), requiredInput);
+            case Read read -> requiredInput.test(read.path());
             default -> false;
         };
     }
@@ -301,7 +302,26 @@ final class EsqlLoopGenerator {
         line(indent, list + ".add(new " + binding.javaType() + "());");
     }
 
+    private boolean requiredInput(Ref reference, Scope scope) {
+        if (reference.steps().stream().anyMatch(step -> step.index() != null)) {
+            return false;
+        }
+        var input = cursor(reference, scope, false);
+        if (input.output() || !STRING.equals(input.javaType())) {
+            return false;
+        }
+        int prefixSize = reference.root() == Root.ALIAS
+                ? scope.references().get(reference.symbol()).path().size() - 1 : 0;
+        var steps = input.model().nodes().get(input.path()).steps();
+        return steps.subList(prefixSize, steps.size()).stream()
+                .allMatch(step -> step.minOccurs() == 1 && !step.collection());
+    }
+
     private RowCopy rowCopy(Assign assign, Scope scope) {
+        if (assign.valueOnly() && !definitelyPresent(assign.value(), ref -> requiredInput(ref, scope))) {
+            throw error(assign.position(), "SET VALUE can evaluate to NULL; the DTO cannot preserve an empty XML "
+                    + "element with a NULL value. Use manual mapping for this assignment");
+        }
         if (!directMember(assign.target())) {
             return null;
         }

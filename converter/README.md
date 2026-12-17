@@ -29,3 +29,6 @@ You can also [build xsd-tool on its own with JDK 21](xsd-tool/USAGE.ru.md).
 - [ESQL and two XSDs to DTOs, MapStruct, and a report](docs/esql-mapstruct-profile.ru.md)
 - [Analysis examples](examples/analyze/README.ru.md)
 - [License](legal/apache-2.0.txt) · [Attribution](legal/attribution.txt)
+
+In a full checkout, artifacts use the repository root’s `LICENSE` and `NOTICE`.
+An isolated copy uses the matching files linked above; CI checks that both copies agree.

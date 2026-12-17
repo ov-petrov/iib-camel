@@ -95,7 +95,7 @@ class EsqlXsdMapStructEndToEndTest {
         var generation = stage("nested");
         var result = generate(generation);
         assertEquals(0, result.exitCode(), result.diagnostics());
-        var mapper = Files.readString(generation.output().resolve("esql/generated/EsqlMapper.java"));
+        var mapper = Files.readString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapper.java"));
         assertTrue(mapper.contains("Mapping(target = \"meta.key\", source = \"info.code\")"), mapper);
         assertTrue(mapper.contains("Mapping(target = \"meta.label\", source = \"info.title\")"), mapper);
         assertTrue(mapper.contains("Named(\"mapMetaCaption\")"), mapper);
@@ -1071,7 +1071,7 @@ class EsqlXsdMapStructEndToEndTest {
 
         var strict = generate(generation, "--split-flow");
         assertEquals(2, strict.exitCode(), strict.diagnostics());
-        assertFalse(Files.exists(generation.output().resolve("esql/generated/EsqlMapper.java")));
+        assertFalse(Files.exists(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapper.java")));
         try (var files = Files.list(generation.output())) {
             for (var file : files.toList()) {
                 Files.delete(file);
@@ -1081,11 +1081,11 @@ class EsqlXsdMapStructEndToEndTest {
 
         var draft = generate(generation, "--draft-mapper");
         assertEquals(0, draft.exitCode(), draft.diagnostics());
-        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        var java = Files.readString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapperDraft.java"));
         assertTrue(java.contains("// TODO ESQL 3:3 [CALL]"), java);
         assertTrue(java.contains("// TODO ESQL 10:3 [SET]"), java);
         assertTrue(java.contains("// TODO ESQL 11:3 [SET]"), java);
-        assertTrue(java.contains("protected esql.generated.target.Out todo1("), java);
+        assertTrue(java.contains("protected ru.petrovov.iib_camel.esql.generated.target.Out todo1("), java);
         assertTrue(java.contains("return null;"), java);
         assertFalse(java.contains("fixture-literal"), java);
         assertFalse(java.contains("Calculate("), java);
@@ -1109,17 +1109,17 @@ class EsqlXsdMapStructEndToEndTest {
                 """.formatted(boundary), simpleDraftSchema("In", "Label"), simpleDraftSchema("Out", "Copied", "Kind"));
         var result = generate(generation, "--draft-mapper");
         assertEquals(0, result.exitCode(), result.diagnostics());
-        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        var java = Files.readString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapperDraft.java"));
         assertFalse(java.contains("\"hidden\""), java);
         assertTrue(java.contains("// TODO ESQL 3:3"), java);
         verifyDraft(generation, "keep", "keep", "later");
         if (boundary.startsWith("IF")) {
-            Files.writeString(generation.output().resolve("esql/generated/StopMapper.java"), """
-                    package esql.generated;
+            Files.writeString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/StopMapper.java"), """
+                    package ru.petrovov.iib_camel.esql.generated;
 
                     public final class StopMapper extends EsqlMapperDraftImpl {
                         @Override
-                        protected boolean continueAfter1(esql.generated.source.In input, esql.generated.target.Out current) {
+                        protected boolean continueAfter1(ru.petrovov.iib_camel.esql.generated.source.In input, ru.petrovov.iib_camel.esql.generated.target.Out current) {
                             return !"branch".equals(input.getLabel());
                         }
                     }
@@ -1157,7 +1157,7 @@ class EsqlXsdMapStructEndToEndTest {
                 """, simpleDraftSchema("In", "Label"), target);
         var draft = generate(generation, "--draft-mapper");
         assertEquals(0, draft.exitCode(), draft.diagnostics());
-        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        var java = Files.readString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapperDraft.java"));
         assertTrue(java.contains("// TODO ESQL 3:3 [SET]"), java);
         assertFalse(java.contains("setCount("), java);
         verifyDraft(generation, "keep", "keep", null);
@@ -1214,7 +1214,7 @@ class EsqlXsdMapStructEndToEndTest {
                 example("<Poster><Info><Art-Piece><Display-Info><Frame-Code/></Display-Info></Art-Piece></Info></Poster>",
                         "<Card><Info><ArtPiece><DisplayInfo><FrameCode/></DisplayInfo></ArtPiece></Info></Card>"),
                 example("<Poster><Info/></Poster>", "<Card/>"));
-        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        var java = Files.readString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapperDraft.java"));
         for (String property : List.of("displayName", "frameCode")) {
             assertTrue(java.contains("@Mapping(target = \"" + property + "\", source = \"" + property + "\""), java);
         }
@@ -1332,16 +1332,16 @@ class EsqlXsdMapStructEndToEndTest {
                         """, """
                         <Card xmlns="urn:card"><Details><Title>Dusk</Title><Weight>1.25</Weight></Details></Card>
                         """));
-        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        var java = Files.readString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapperDraft.java"));
         assertTrue(java.contains("// TODO ESQL 6:3 [SET]"), java);
     }
 
     void assertDraftXml(Generation generation, QName source, QName targetName, Example... examples)
             throws Exception {
         try (var loader = compile(generation.output())) {
-            var inputType = loader.loadClass("esql.generated.source." + source.getLocalPart());
-            var outputType = loader.loadClass("esql.generated.target." + targetName.getLocalPart());
-            var type = loader.loadClass("esql.generated.EsqlMapperDraftImpl");
+            var inputType = loader.loadClass("ru.petrovov.iib_camel.esql.generated.source." + source.getLocalPart());
+            var outputType = loader.loadClass("ru.petrovov.iib_camel.esql.generated.target." + targetName.getLocalPart());
+            var type = loader.loadClass("ru.petrovov.iib_camel.esql.generated.EsqlMapperDraftImpl");
             var mapper = type.getConstructor().newInstance();
             var map = type.getMethod("mapDraft", inputType);
             var jaxb = JAXBContext.newInstance(inputType, outputType);
@@ -1393,7 +1393,7 @@ class EsqlXsdMapStructEndToEndTest {
                                 + "</Credit></Presentation></Panel></CatalogEntry>"),
                 example("<Exhibit/>", "<CatalogEntry/>"));
 
-        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapperDraft.java"));
+        var java = Files.readString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapperDraft.java"));
         for (String property : List.of("panel", "presentation", "credit", "configuration")) {
             assertTrue(java.contains("@Mapping(target = \"" + property + "\", source = \"" + property
                     + "\", qualifiedByName = "), java);
@@ -1403,8 +1403,8 @@ class EsqlXsdMapStructEndToEndTest {
         assertFalse(java.contains("@Mapping(target = \"panel.presentation.credit.caption\""), java);
         for (String type : List.of("Panel", "Presentation", "Credit", "Configuration")) {
             assertTrue(java.lines().anyMatch(line -> line.contains("abstract ") && line.contains("." + type)
-                    && line.contains("esql.generated.source.") && line.contains("esql.generated.target.")
-                    && line.substring(line.indexOf("esql.generated.source.")).contains("." + type)), java);
+                    && line.contains("ru.petrovov.iib_camel.esql.generated.source.") && line.contains("ru.petrovov.iib_camel.esql.generated.target.")
+                    && line.substring(line.indexOf("ru.petrovov.iib_camel.esql.generated.source.")).contains("." + type)), java);
         }
     }
 
@@ -1468,9 +1468,9 @@ class EsqlXsdMapStructEndToEndTest {
     private void verifyDraft(Generation generation, String label, String copied, String kind, String implementation,
                              String entryPoint) throws Exception {
         try (var loader = compile(generation.output())) {
-            var inputType = loader.loadClass("esql.generated.source.In");
-            var outputType = loader.loadClass("esql.generated.target.Out");
-            var type = loader.loadClass("esql.generated." + implementation);
+            var inputType = loader.loadClass("ru.petrovov.iib_camel.esql.generated.source.In");
+            var outputType = loader.loadClass("ru.petrovov.iib_camel.esql.generated.target.Out");
+            var type = loader.loadClass("ru.petrovov.iib_camel.esql.generated." + implementation);
             var mapper = type.getConstructor().newInstance();
             var input = inputType.getConstructor().newInstance();
             inputType.getMethod("setLabel", String.class).invoke(input, label);

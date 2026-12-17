@@ -104,11 +104,41 @@ jobs:
       - name: Verify converter from an isolated copy
         run: |
           set -euo pipefail
+          cmp LICENSE converter/legal/apache-2.0.txt
+          cmp NOTICE converter/legal/attribution.txt
           isolated="$(mktemp -d)"
+          printf 'ISOLATED_CONVERTER=%s\n' "$isolated/converter" >> "$GITHUB_ENV"
           git archive HEAD converter | tar -xf - -C "$isolated"
           mvn -B -f "$isolated/converter/pom.xml" verify
       - name: Verify converter and compatibility tests
         run: mvn -B -f pom.xml -pl converter/cli,compatibility-tests/legacy-runtime -am verify
+      - name: Verify converter artifacts include LICENSE and NOTICE
+        run: |
+          python3 - "$ISOLATED_CONVERTER" <<'PYTHON'
+          from pathlib import Path
+          from sys import argv
+          from zipfile import ZipFile
+
+          artifacts = (
+              ("core/target/esql-mapstruct-core-*.jar", False),
+              ("xsd-tool/target/xsd-tool-lib.jar", False),
+              ("xsd-tool/target/xsd-tool.jar", True),
+              ("cli/target/converter.jar", False),
+          )
+          for build in (Path("converter"), Path(argv[1])):
+              for pattern, shaded in artifacts:
+                  matches = list(build.glob(pattern))
+                  if len(matches) != 1:
+                      raise SystemExit(f"Expected one artifact for {build / pattern}: {matches}")
+                  with ZipFile(matches[0]) as jar:
+                      for name in ("LICENSE", "NOTICE"):
+                          expected = Path(name).read_bytes()
+                          actual = jar.read(f"META-INF/{name}")
+                          # The shaded xsd-tool appends third-party notices.
+                          valid = actual.startswith(expected) if shaded else actual == expected
+                          if not valid:
+                              raise SystemExit(f"{matches[0]} does not preserve the project {name}")
+          PYTHON
 
   converter-windows-console:
     runs-on: windows-latest

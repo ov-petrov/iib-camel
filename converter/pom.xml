@@ -28,7 +28,6 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     <maven.compiler.parameters>true</maven.compiler.parameters>
-    <converter.legal.directory>${project.basedir}/../legal</converter.legal.directory>
   </properties>
 
   <dependencyManagement>
@@ -84,11 +83,25 @@
               </goals>
               <configuration>
                 <target>
+                  <property name="repository.legal.dir" location="${project.basedir}/../.."/>
+                  <property name="standalone.legal.dir" location="${project.basedir}/../legal"/>
+                  <available property="iib.camel.checkout"
+                             file="${repository.legal.dir}/compatibility-tests/pom.xml" type="file"/>
+                  <condition property="project.license.source"
+                             value="${repository.legal.dir}/LICENSE"
+                             else="${standalone.legal.dir}/apache-2.0.txt">
+                    <isset property="iib.camel.checkout"/>
+                  </condition>
+                  <condition property="project.notice.source"
+                             value="${repository.legal.dir}/NOTICE"
+                             else="${standalone.legal.dir}/attribution.txt">
+                    <isset property="iib.camel.checkout"/>
+                  </condition>
                   <mkdir dir="${project.build.outputDirectory}/META-INF"/>
-                  <copy file="${converter.legal.directory}/apache-2.0.txt"
-                        tofile="${project.build.outputDirectory}/META-INF/LICENSE"/>
-                  <copy file="${converter.legal.directory}/attribution.txt"
-                        tofile="${project.build.outputDirectory}/META-INF/NOTICE"/>
+                  <copy file="${project.license.source}"
+                        tofile="${project.build.outputDirectory}/META-INF/LICENSE" overwrite="true"/>
+                  <copy file="${project.notice.source}"
+                        tofile="${project.build.outputDirectory}/META-INF/NOTICE" overwrite="true"/>
                 </target>
               </configuration>
             </execution>

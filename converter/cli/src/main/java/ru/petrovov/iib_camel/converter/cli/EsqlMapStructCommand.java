@@ -19,6 +19,8 @@ import java.util.concurrent.Callable;
         description = "Сгенерировать исходник MapStruct для поддерживаемого ESQL XML-маппинга.")
 public final class EsqlMapStructCommand implements Callable<Integer> {
 
+    private static final String DEFAULT_PACKAGE = "ru.petrovov.iib_camel.esql.generated";
+
     @Option(names = "--input", required = true, description = "Входной ESQL-файл.")
     Path input;
 
@@ -37,7 +39,7 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
     @Option(names = "--target-root", description = "QName выходного корня: {URI}имя или имя.")
     String targetRoot;
 
-    @Option(names = "--package", description = "Пакет маппера и основа пакетов DTO (по умолчанию esql.generated).")
+    @Option(names = "--package", description = "Пакет маппера и основа пакетов DTO (по умолчанию " + DEFAULT_PACKAGE + ").")
     String packageName;
 
     @Option(names = "--mapper", description = "Имя класса маппера (по умолчанию EsqlMapper).")
@@ -72,7 +74,7 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
                 }
                 if (draftMapper) {
                     var summary = EsqlDraftMapStruct.generate(esql, sourceXsd, targetXsd, root(sourceRoot),
-                            root(targetRoot), packageName == null ? "esql.generated" : packageName,
+                            root(targetRoot), packageName == null ? DEFAULT_PACKAGE : packageName,
                             mapperName == null ? "EsqlMapper" : mapperName, output, command.getErr(),
                             input.toAbsolutePath().normalize().resolveSibling("cases"));
                     command.getOut().println("Черновик XML-маппера: %d присваиваний XML, %d TODO · %s"
@@ -98,7 +100,7 @@ public final class EsqlMapStructCommand implements Callable<Integer> {
     private EsqlLookupPlan generateFromSchemas(String esql, Path destination, EsqlRoutineExpansion.Expanded expanded,
                                                boolean iterative) throws Exception {
         return EsqlXsdMapStructCompiler.generate(esql, sourceXsd, targetXsd, root(sourceRoot), root(targetRoot),
-                packageName == null ? "esql.generated" : packageName,
+                packageName == null ? DEFAULT_PACKAGE : packageName,
                 mapperName == null ? "EsqlMapper" : mapperName, destination, spec.commandLine().getErr(),
                 expanded, iterative);
     }

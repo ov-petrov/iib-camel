@@ -75,7 +75,7 @@ class EsqlLoopCoalesceTest {
         var generation = mapping.stageSources(ESQL, SOURCE, TARGET);
         var result = generate(generation, "--split-flow");
         assertEquals(0, result.exitCode(), result.diagnostics());
-        var java = Files.readString(generation.output().resolve("esql/generated/EsqlMapper.java"));
+        var java = Files.readString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapper.java"));
         assertTrue(java.contains("Mapping(target = \"key\", source = \"shelfKey\")"), java);
         assertTrue(java.contains("Mapping(target = \"text\", source = \"title\")"), java);
         assertTrue(java.contains("Mapping(target = \"caption\", source = \".\", qualifiedByName = "), java);
@@ -112,7 +112,7 @@ class EsqlLoopCoalesceTest {
         var result = generate(generation, "--split-flow");
         assertEquals(2, result.exitCode(), result.diagnostics());
         assertTrue(result.diagnostics().contains("Index on a singleton"), result.diagnostics());
-        assertFalse(Files.exists(generation.output().resolve("esql/generated/EsqlMapper.java")));
+        assertFalse(Files.exists(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapper.java")));
     }
 
     @ParameterizedTest

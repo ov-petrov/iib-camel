@@ -196,7 +196,7 @@ public final class EsqlLoopParser {
         if (valueOnly && expression instanceof NullValue) {
             throw start.error("SET VALUE = NULL does not remove the XML element");
         }
-        return new Assign(position, target, expression);
+        return new Assign(position, target, expression, valueOnly);
     }
 
     private boolean environmentReference() {

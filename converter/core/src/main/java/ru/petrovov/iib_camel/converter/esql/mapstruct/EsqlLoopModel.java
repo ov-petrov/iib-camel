@@ -68,7 +68,7 @@ public final class EsqlLoopModel {
         }
     }
 
-    public record Assign(Position position, Ref target, Value value) implements Statement {
+    public record Assign(Position position, Ref target, Value value, boolean valueOnly) implements Statement {
     }
 
     public record DeclareInt(Position position, String symbol, Value initial) implements Statement {

@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class EsqlGeneratedMapperTest {
 
-    private static final String MAPPER = "esql/generated/EsqlMapperDraft.java";
+    private static final String MAPPER = "ru/petrovov/iib_camel/esql/generated/EsqlMapperDraft.java";
     private static final String ESQL = """
             CREATE COMPUTE MODULE Labels
               CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
@@ -63,7 +63,7 @@ class EsqlGeneratedMapperTest {
     @Test
     void generatedAssertionsRejectAnOmittedLeafReversedCoalesceAndLostNullAssignment() throws Exception {
         var bundle = draft(ESQL);
-        assertTrue(Files.isRegularFile(bundle.resolve("tests/esql/generated/EsqlMapperDraftTest.java")));
+        assertTrue(Files.isRegularFile(bundle.resolve("tests/ru/petrovov/iib_camel/esql/generated/EsqlMapperDraftTest.java")));
         assertTrue(Files.isRegularFile(bundle.resolve("tests/pom.xml")));
         var coverage = Files.readString(bundle.resolve("tests/test-coverage.md"));
         assertTrue(coverage.contains("4 из 4"), coverage);
@@ -153,7 +153,7 @@ class EsqlGeneratedMapperTest {
 
     private void runTests(Path bundle) throws Exception {
         try (var loader = cli.compile(bundle, Test.class, API.class, DiffBuilder.class)) {
-            var type = loader.loadClass("esql.generated.EsqlMapperDraftTest");
+            var type = loader.loadClass("ru.petrovov.iib_camel.esql.generated.EsqlMapperDraftTest");
             var constructor = type.getDeclaredConstructor();
             constructor.setAccessible(true);
             int executed = 0;
