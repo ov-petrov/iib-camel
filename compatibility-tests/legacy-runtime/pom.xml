@@ -136,7 +136,7 @@
                 <directory>src/test/resources</directory>
             </testResource>
             <testResource>
-                <directory>../../converter/src/test/resources/corpus</directory>
+                <directory>../../converter/cli/src/test/resources/corpus</directory>
                 <targetPath>corpus</targetPath>
             </testResource>
         </testResources>

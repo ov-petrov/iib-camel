@@ -1,0 +1,27 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <xs:element name="Result">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="Meta">
+                    <xs:complexType>
+                        <xs:sequence>
+                            <xs:element name="Kind" type="xs:string"/>
+                            <xs:element name="Key" type="xs:string"/>
+                            <xs:element name="Label" type="xs:string"/>
+                            <xs:element name="Source" type="xs:string"/>
+                            <xs:element name="Caption" type="xs:string"/>
+                            <xs:element name="Unmapped" type="xs:string" minOccurs="0"/>
+                        </xs:sequence>
+                    </xs:complexType>
+                </xs:element>
+                <xs:element name="Extra" minOccurs="0">
+                    <xs:complexType>
+                        <xs:sequence>
+                            <xs:element name="Note" type="xs:string" minOccurs="0"/>
+                        </xs:sequence>
+                    </xs:complexType>
+                </xs:element>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>

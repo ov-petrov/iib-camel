@@ -1,0 +1,12 @@
+<Item>
+    <Info>
+        <Code>A</Code>
+        <Title>Alpha</Title>
+        <Long-Text>Long</Long-Text>
+        <Unmapped>do not copy</Unmapped>
+    </Info>
+    <Optional>
+        <Short-Text>Short</Short-Text>
+        <Text>note</Text>
+    </Optional>
+</Item>

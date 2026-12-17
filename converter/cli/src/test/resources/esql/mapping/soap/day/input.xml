@@ -1,0 +1,12 @@
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:a="urn:example:sample">
+  <s:Header>
+    <a:Sample><a:Code>ignore</a:Code></a:Sample>
+  </s:Header>
+  <s:Body>
+    <a:Sample>
+      <a:Code>A1</a:Code>
+      <a:Mode>DAY</a:Mode>
+      <a:Label>  Red &amp; green  </a:Label>
+    </a:Sample>
+  </s:Body>
+</s:Envelope>

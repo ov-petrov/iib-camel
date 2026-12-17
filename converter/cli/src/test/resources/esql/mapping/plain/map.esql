@@ -1,0 +1,16 @@
+CREATE COMPUTE MODULE SyntheticPlainMapping
+    CREATE FUNCTION Main() RETURNS BOOLEAN
+    BEGIN
+        DECLARE dst NAMESPACE 'urn:example:index';
+
+        IF InputRoot.XMLNSC.Swatch.Details.Identifier = 'C7' THEN
+            SET OutputRoot.XMLNSC.dst:Index.dst:Meta.dst:Kind = 'featured';
+        ELSE
+            SET OutputRoot.XMLNSC.dst:Index.dst:Meta.dst:Kind = 'swatch';
+        END IF;
+        SET OutputRoot.XMLNSC.dst:Index.dst:Meta.dst:Key = InputRoot.XMLNSC.Swatch.Details.Identifier;
+        SET OutputRoot.XMLNSC.dst:Index.dst:Title = InputRoot.XMLNSC.Swatch.Title;
+
+        RETURN TRUE;
+    END;
+END MODULE;
