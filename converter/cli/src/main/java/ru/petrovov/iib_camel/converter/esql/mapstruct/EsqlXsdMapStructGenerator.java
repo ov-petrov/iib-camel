@@ -40,7 +40,7 @@ public final class EsqlXsdMapStructGenerator {
     private final Map<String, String> rows = new LinkedHashMap<>();
     private boolean workspace;
     private final Map<String, String> characterLocals = new LinkedHashMap<>();
-    private int characterLocalIndex;
+    private final Map<String, String> localNames = new LinkedHashMap<>();
 
     private EsqlXsdMapStructGenerator(String inputType, String outputType,
                                       Map<Path, Field> inputBindings, Map<Path, Field> outputBindings,
@@ -63,12 +63,13 @@ public final class EsqlXsdMapStructGenerator {
     public static String generate(Program program, String packageName, String mapperName, String inputType,
                                   String outputType, Map<Path, Field> input, Map<Path, Field> output) {
         return generate(program, packageName, mapperName, inputType, outputType, input, output, Map.of(), false,
-                EsqlLookupPlan.build(program, packageName, mapperName));
+                EsqlLookupPlan.build(program, packageName, mapperName), null);
     }
 
     static String generate(Program program, String packageName, String mapperName, String inputType,
                            String outputType, Map<Path, Field> input, Map<Path, Field> output,
-                           Map<Assign, XsdSubtreeCopy> copies, boolean environment, EsqlLookupPlan lookups) {
+                           Map<Assign, XsdSubtreeCopy> copies, boolean environment, EsqlLookupPlan lookups,
+                           EsqlLoopGenerator.Continuation loops) {
         if (packageName == null || !SourceVersion.isName(packageName)) {
             throw new IllegalArgumentException("Invalid package name: " + packageName);
         }
@@ -79,7 +80,7 @@ public final class EsqlXsdMapStructGenerator {
         requireType(inputType);
         requireType(outputType);
         return new EsqlXsdMapStructGenerator(inputType, outputType, input, output, copies, lookups)
-                .render(program, packageName, mapperName, inputType, environment);
+                .render(program, packageName, mapperName, inputType, environment, loops);
     }
 
     private static List<Map.Entry<Path, Field>> ordered(Map<Path, Field> bindings, Root expected) {
@@ -97,6 +98,9 @@ public final class EsqlXsdMapStructGenerator {
             for (int i = 0; i < field.steps().size(); i++) {
                 var step = field.steps().get(i);
                 requireIdentifier(step.getter(), "getter");
+                if (!step.getter().startsWith("get") || step.getter().length() == 3) {
+                    throw new IllegalArgumentException("Not a JavaBean getter: " + step.getter());
+                }
                 if (expected == Root.OUTPUT) {
                     requireIdentifier(step.setter(), "setter");
                     if (!step.setter().startsWith("set") || step.setter().length() == 3) {
@@ -141,15 +145,18 @@ public final class EsqlXsdMapStructGenerator {
         }
     }
 
-    private String render(Program program, String packageName, String mapperName, String inputType, boolean environment) {
+    private String render(Program program, String packageName, String mapperName, String inputType, boolean environment,
+                          EsqlLoopGenerator.Continuation loops) {
         classify(program.statements(), true);
         var independent = mappings.group(select(program.statements(), true));
         var ordered = select(program.statements(), false);
+        var tail = loops == null ? null : loops.render(mapperName, localNames, rows, mappings.strings);
+        boolean needsEnvironment = environment || (loops != null && !loops.environmentKeys().isEmpty());
         String valuesType = mapperName + "Values";
         boolean hasValues = !computed.isEmpty();
         source.append("    public final ").append(outputType).append(" map(")
                 .append(inputType).append(" input")
-                .append(environment ? ", java.util.Map<java.lang.String, java.lang.String> environment" : "")
+                .append(needsEnvironment ? ", java.util.Map<java.lang.String, java.lang.String> environment" : "")
                 .append(lookupMethods.isEmpty() ? "" : ", " + lookups.repositoryType() + " lookups")
                 .append(") {\n")
             .append("        java.util.Objects.requireNonNull(input, \"input\");\n");
@@ -158,30 +165,31 @@ public final class EsqlXsdMapStructGenerator {
         }
         rows.values().forEach(name -> source.append("        java.util.Map<java.lang.String, java.lang.String> ")
             .append(name).append(" = null;\n"));
-        workspace = usesWorkspace(ordered);
+        workspace = usesWorkspace(ordered) || (tail != null && tail.usesEnvironment());
         if (workspace) {
             if (mapperName.equals("WorkEnvironment")) {
                 throw new IllegalArgumentException("Mapper name conflicts with generated WorkEnvironment class");
             }
             source.append("        var workEnvironment = new WorkEnvironment(")
-                    .append(environment ? "environment" : "null").append(");\n");
+                    .append(needsEnvironment ? "environment" : "null").append(");\n");
         }
         if (!lookupMethods.isEmpty()) {
             source.append("        java.util.Objects.requireNonNull(lookups, \"lookups\");\n");
         }
         statements(ordered, "        ");
         String cleanup = output.cleanup();
-        source.append(cleanup.isEmpty() ? "        return " : "        var target = ")
+        boolean materialize = !cleanup.isEmpty() || tail != null;
+        source.append(materialize ? "        var target = " : "        return ")
             .append("mapFields(input").append(hasValues ? ", computed" : "").append(");\n");
-        if (!cleanup.isEmpty()) {
-            source.append(cleanup).append("        return target;\n");
+        if (materialize) {
+            source.append(cleanup);
+            if (tail != null) {
+                source.append(tail.body());
+            }
+            source.append("        return target;\n");
         }
         source.append("    }\n\n    @BeanMapping(ignoreByDefault = true)\n");
-        if (hasValues) {
-            independent.forEach((field, rules) -> mappings.append(source, field, rules, true));
-        } else {
-            mappings.appendGrouped(source, independent, false, false);
-        }
+        mappings.appendGrouped(source, independent, hasValues, false, false);
         computed.forEach((path, member) -> source.append("    @Mapping(target = \"")
             .append(EsqlFieldMappings.target(bindings.get(path))).append("\", source = \"computed.")
             .append(member).append("\")\n"));
@@ -193,6 +201,9 @@ public final class EsqlXsdMapStructGenerator {
             EsqlEnvironmentJava.appendTo(source);
         }
         lookups.hooks().forEach(this::renderLookup);
+        if (tail != null) {
+            source.append(tail.helpers());
+        }
         if (hasValues) {
             source.append("\n    protected static final class ").append(valuesType).append(" {\n");
             computed.values().forEach(name -> source.append("        public java.lang.String ").append(name).append(";\n"));
@@ -226,7 +237,10 @@ public final class EsqlXsdMapStructGenerator {
                     rowName(row.symbol());
                     independent(row.lookup(), position);
                 }
-                case DeclareString declaration -> independent(declaration.initial(), position);
+                case DeclareString declaration -> {
+                    localNames.computeIfAbsent(declaration.symbol(), key -> "localCharacter" + localNames.size());
+                    independent(declaration.initial(), position);
+                }
                 case AssignString assign -> independent(assign.value(), position);
                 case EnvironmentAssign assign -> independent(assign.value(), position);
                 case EnvironmentBind ignored -> {
@@ -350,7 +364,7 @@ public final class EsqlXsdMapStructGenerator {
                         throw localError(position, "Duplicate CHARACTER local: " + declaration.symbol());
                     }
                     String initial = expression(declaration.initial(), position);
-                    String name = "localCharacter" + characterLocalIndex++;
+                    String name = localNames.get(declaration.symbol());
                     characterLocals.put(declaration.symbol(), name);
                     source.append(indent).append(STRING).append(' ').append(name).append(" = ")
                             .append(initial).append(";\n");
@@ -402,8 +416,25 @@ public final class EsqlXsdMapStructGenerator {
     }
 
     private void scalar(Assign assign, String indent) {
-        source.append(indent).append(output(assign.target(), assign.position())).append(" = ")
-                .append(expression(assign.value(), assign.position())).append(";\n");
+        var member = output(assign.target(), assign.position());
+        var value = assign.value();
+        if (value instanceof Coalesce coalesce && coalesce.arguments().size() > 2) {
+            var arguments = coalesce.arguments();
+            source.append(indent).append("{\n")
+                    .append(indent).append("    java.lang.String selected = ")
+                    .append(expression(arguments.getFirst(), assign.position())).append(";\n");
+            for (var argument : arguments.subList(1, arguments.size())) {
+                source.append(indent).append("    if (selected == null) {\n")
+                        .append(indent).append("        selected = ")
+                        .append(expression(argument, assign.position())).append(";\n")
+                        .append(indent).append("    }\n");
+            }
+            source.append(indent).append("    ").append(member).append(" = selected;\n")
+                    .append(indent).append("}\n");
+        } else {
+            source.append(indent).append(member).append(" = ")
+                    .append(expression(value, assign.position())).append(";\n");
+        }
     }
 
     private void subtree(XsdSubtreeCopy copy, String indent) {
@@ -444,7 +475,7 @@ public final class EsqlXsdMapStructGenerator {
             case EsqlMapping.RowRead row -> "(" + rowName(row.symbol()) + " == null ? null : "
                 + rowName(row.symbol()) + ".get(" + literal(row.column()) + "))";
             case Text text -> literal(text.value());
-            case NullValue ignored -> "null";
+            case NullValue ignored -> "(java.lang.String) null";
             case Variable variable -> characterLocal(variable.symbol(), position);
             case EnvironmentRead read -> workspace
                     ? "workEnvironment.read(" + arguments(read.path()) + ")"

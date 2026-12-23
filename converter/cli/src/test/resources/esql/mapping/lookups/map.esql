@@ -1,0 +1,57 @@
+CREATE COMPUTE MODULE PaletteLookup
+  CREATE FUNCTION Main() RETURNS BOOLEAN
+  BEGIN
+    DECLARE origin REFERENCE TO InputRoot.XMLNSC.Paint;
+    DECLARE dest REFERENCE TO OutputRoot.XMLNSC.Print;
+    DECLARE selected ROW;
+    DECLARE inventory ROW;
+    DECLARE hint CHARACTER;
+
+    SET dest.Id = origin.Code;
+    SET hint = TRIM(THE(SELECT ITEM P.Label FROM Database.Palette AS P
+                         WHERE TRIM(origin.Code) = P.Code));
+    IF COALESCE(hint, '') = '' THEN
+      SET hint = 'neutral';
+    END IF;
+    CALL FindShade(origin.Code, 'primary', selected);
+    IF origin.Group IS NOT NULL THEN
+      SET inventory.Info = THE(SELECT S.* FROM Database.Swatches AS S
+                                WHERE S.Tag = hint AND CONTAINS(',' || S.Groups || ',', ',' || origin.Group || ','));
+    END IF;
+    SET dest.Label = COALESCE(selected.Caption, inventory.Info.Name, hint);
+    SET dest.Kind = Describe(origin, selected);
+    FOR chip AS origin.Chip[] DO
+      CREATE LASTCHILD OF dest NAME 'Sample';
+      DECLARE sample REFERENCE TO dest.Sample[<];
+      SET sample.Id = chip.Code;
+      SET sample.Name = COALESCE(chip.Name, TRIM(inventory.Info.Name), '');
+      SET sample.Category = hint;
+    END FOR;
+    RETURN TRUE;
+  END;
+
+  CREATE PROCEDURE FindShade(IN pigment CHARACTER, IN variant CONSTANT CHAR, INOUT chosen REFERENCE)
+  BEGIN
+    DECLARE queryText CHARACTER;
+    DECLARE result ROW;
+    SET queryText = 'SELECT * FROM swatches ';
+    CASE variant
+      WHEN 'primary' THEN
+        SET result.hits[] = PASSTHRU(queryText || 'WHERE label = ?' TO Database.Palette VALUES (pigment));
+      WHEN 'alternative' THEN
+        SET result.hits[] = PASSTHRU(queryText || 'WHERE nickname = ?' TO Database.Palette VALUES (pigment));
+    END CASE;
+    SET chosen = result.hits[1];
+  END;
+
+  CREATE FUNCTION Describe(IN item REFERENCE, IN shade REFERENCE) RETURNS CHAR
+  BEGIN
+    DECLARE kind CHARACTER;
+    IF shade.Caption IS NOT NULL OR EXISTS(SELECT 1 FROM Database.Hues AS H WHERE H.Id = TRIM(item.Code)) THEN
+      SET kind = 'found';
+    ELSE
+      SET kind = 'missing';
+    END IF;
+    RETURN kind;
+  END;
+END MODULE;

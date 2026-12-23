@@ -75,23 +75,39 @@ final class EsqlFlowReport {
     private static void renderLookups(StringBuilder report, EsqlLookupPlan plan) {
         report.append("## Интерфейс справочников\n\n");
         block(report, plan.repositoryType());
-        report.append("Передайте реализацию в маппер. Она выполняет только чтение; ")
-                .append("SQL, источник данных и операции с транзакцией конвертер не генерирует. ")
-                .append("Для отсутствующей строки или значения верните null. ")
-                .append("При нескольких строках воспроизведите выбор первой строки по правилам исходного запроса. ")
-                .append("Если какой-либо ключ равен null, маппер не вызывает репозиторий.\n\n")
+        report.append("Передайте в маппер реализацию интерфейса для чтения данных. ")
+                .append("SQL, источник данных и транзакции остаются в приложении. ")
+                .append("Для THE верните первое значение или строку, при отсутствии результата верните null. ")
+                .append("При ключе null маппер пропускает выборку и принимает null для THE или false для EXISTS. ")
+                .append("В CALL передаются все входные аргументы, включая null.\n\n")
                 .append("Использование ниже относится к выделенному XML-маппингу. ")
                 .append("При ветвлении перечислены возможные зависимости, а не трасса одного сообщения.\n\n");
         for (var hook : plan.hooks()) {
             var lookup = hook.lookup();
             report.append("### ").append(hook.method()).append(" · ").append(lookup.position().line())
                     .append(':').append(lookup.position().column()).append("\n\n");
-            var details = new StringBuilder("Database.").append(String.join(".", lookup.table()))
-                    .append("\nРезультат: ").append(lookup.resultColumn()).append(" (String)");
+            var details = new StringBuilder(lookup.kind() == LookupKind.PROCEDURE ? "CALL " : "Database.")
+                    .append(String.join(".", lookup.table()));
+            switch (lookup.kind()) {
+                case SCALAR -> details.append("\nРезультат: ").append(lookup.resultColumn()).append(" (String)");
+                case EXISTS -> details.append("\nEXISTS (boolean)");
+                case PROCEDURE, ROW -> {
+                    details.append("\nПервая строка (Map<String, String>), ключи совпадают с именами полей в ESQL.");
+                    if (lookup.kind() == LookupKind.PROCEDURE) {
+                        details.append("\nРеализуйте выбор запроса и PASSTHRU внутри метода репозитория.");
+                    }
+                }
+            }
             for (int i = 0; i < lookup.keys().size(); i++) {
-                details.append("\nkey").append(i + 1).append(": String, ")
-                        .append(lookup.keys().get(i).column()).append(" = key").append(i + 1)
-                        .append(" ← ").append(keySource(lookup.keys().get(i).value()));
+                var key = lookup.keys().get(i);
+                var parameter = "key" + (i + 1);
+                var predicate = switch (key.predicate()) {
+                    case EQUAL -> key.column() + " = " + parameter;
+                    case COMMA_DELIMITED_CONTAINS ->
+                            "CONTAINS(',' || " + key.column() + " || ',', ',' || " + parameter + " || ',')";
+                };
+                details.append("\n").append(parameter).append(": String, ")
+                        .append(predicate).append(" ← ").append(keySource(key.value()));
             }
             block(report, details.toString());
             if (hook.uses().isEmpty()) {

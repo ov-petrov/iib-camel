@@ -72,6 +72,45 @@ class EsqlMapStructParserTest {
     }
 
     @Test
+    void parsesValueAssignmentsAndPreservesTheOrderOfCoalesceArguments() {
+        var program = EsqlMapStructParser.parse(module("""
+                DECLARE src REFERENCE TO InputRoot.XMLNSC.Item;
+                DECLARE dst REFERENCE TO OutputRoot.XMLNSC.Label;
+                SET dst.Caption VALUE = COALESCE(src.Data."Short-Name", TRIM(src.Title), '');
+                SET dst.Source = 'collector''s item';
+                """));
+        var assignment = assertInstanceOf(Assign.class, program.statements().getFirst());
+        assertTrue(assignment.valueOnly());
+        var args = assertInstanceOf(Coalesce.class, assignment.value()).arguments();
+        assertEquals(3, args.size());
+        var first = assertInstanceOf(Read.class, args.getFirst());
+        assertEquals(List.of("Item", "Data", "Short-Name"),
+                first.path().segments().stream().map(Segment::name).toList());
+        assertEquals(Op.TRIM, assertInstanceOf(Operation.class, args.get(1)).op());
+        assertEquals(new Text(""), args.getLast());
+        assertEquals(new Text("collector's item"), assertInstanceOf(Assign.class, program.statements().getLast()).value());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"COALESCE('one')", "COALESCE('one',)", "COALESCE('first', unknown.Field, '')"})
+    void rejectsMalformedOrUnboundFallbacks(String expression) {
+        var source = module("SET OutputRoot.XMLNSC.Label.Text = " + expression + ";\n");
+        assertThrows(IllegalArgumentException.class, () -> EsqlMapStructParser.parse(source));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "CONTAINS('|' || L.Tags || '|', '|' || 'a' || '|')",
+            "CONTAINS(',' || X.Tags || ',', ',' || 'a' || ',')",
+            "CONTAINS(',' || L.Tags || ',', 'a')"
+    })
+    void refusesToGuessSemanticsOfOtherContainsPredicates(String predicate) {
+        var source = module("SET OutputRoot.XMLNSC.Label.Text = THE(SELECT ITEM L.Title FROM Database.Labels AS L "
+                + "WHERE " + predicate + ");\n");
+        assertThrows(IllegalArgumentException.class, () -> EsqlMapStructParser.parse(source, true));
+    }
+
+    @Test
     void parsesPlainNullAssignmentAsAFieldOperation() {
         var program = EsqlMapStructParser.parse(module("SET OutputRoot.XMLNSC.out.Value = NULL;\n"));
         var assign = assertInstanceOf(Assign.class, program.statements().getFirst());

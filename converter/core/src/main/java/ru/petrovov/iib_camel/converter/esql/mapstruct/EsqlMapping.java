@@ -133,7 +133,14 @@ public final class EsqlMapping {
         }
     }
 
-    public record LookupKey(String column, Value value) {
+    public enum LookupPredicate {
+        EQUAL, COMMA_DELIMITED_CONTAINS
+    }
+
+    public record LookupKey(String column, Value value, LookupPredicate predicate) {
+        public LookupKey(String column, Value value) {
+            this(column, value, LookupPredicate.EQUAL);
+        }
     }
 
     public enum LookupKind {

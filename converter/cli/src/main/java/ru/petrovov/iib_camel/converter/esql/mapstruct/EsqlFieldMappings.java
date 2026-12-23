@@ -74,28 +74,30 @@ final class EsqlFieldMappings {
         return groups;
     }
 
-    void append(StringBuilder out, Field target, List<Statement> rules, boolean multipleSources) {
-        append(out, target, rules, multipleSources, false);
+    boolean nullableParent(List<Statement> rules) {
+        return rules.getLast() instanceof Assign assign && assign.value() instanceof Read read
+                && !requiredParents(binding.apply(read.path()));
     }
 
-    void append(StringBuilder out, Field target, List<Statement> rules, boolean multipleSources, boolean preserveParents) {
+    private void append(StringBuilder out, Field target, List<Statement> rules, boolean multipleSources,
+                        boolean preserveParents, boolean allowConstant) {
         String prefix = multipleSources ? "input." : "";
         out.append("    @Mapping(target = ").append(stringLiteral(target(target))).append(", ");
         if (rules.getLast() instanceof Assign assign && assign.value() instanceof Read read) {
             out.append("source = ").append(stringLiteral(prefix + source(binding.apply(read.path()))));
-        } else if (rules.getLast() instanceof Assign assign && assign.value() instanceof Text text
+        } else if (allowConstant && rules.getLast() instanceof Assign assign && assign.value() instanceof Text text
             && !text.value().isEmpty() && text.value().chars()
             .noneMatch(c -> c == '\\' || c == '"' || Character.isISOControl(c))) {
             out.append("constant = ").append(stringLiteral(text.value()));
         } else {
             var inputs = new LinkedHashSet<Field>();
-            collectInputs(rules, inputs);
+            collectInputs(rules.getLast() instanceof Assign last ? List.of(last) : rules, inputs);
             Field scalar = inputs.size() == 1 && requiredParents(inputs.getFirst()) ? inputs.getFirst() : null;
             String name = uniqueName("map", target);
             String from = scalar == null ? (multipleSources ? "input" : ".") : prefix + source(scalar);
             out.append("source = ").append(stringLiteral(from))
                 .append(", qualifiedByName = ").append(stringLiteral(name));
-            namedMethod(name, target, rules, scalar);
+            namedMethod(name, target, rules, scalar, inputs);
         }
         if (preserveParents) {
             out.append(", nullValuePropertyMappingStrategy = org.mapstruct.NullValuePropertyMappingStrategy.SET_TO_NULL");
@@ -103,15 +105,18 @@ final class EsqlFieldMappings {
         out.append(")\n");
     }
 
-    void appendGrouped(StringBuilder out, Map<Field, List<Statement>> groups, boolean updating,
-                       boolean preserveParents) {
+    void appendGrouped(StringBuilder out, Map<Field, List<Statement>> groups, boolean multipleSources,
+                       boolean updating, boolean preserveParents) {
         var candidates = new LinkedHashMap<Step, List<Field>>();
         for (var field : groups.keySet()) {
             candidates.computeIfAbsent(field.steps().getFirst(), ignored -> new ArrayList<>()).add(field);
         }
         for (var fields : candidates.values()) {
-            if (!appendNested(out, fields, groups, updating)) {
-                fields.forEach(field -> append(out, field, groups.get(field), false, preserveParents));
+            if (multipleSources || !appendNested(out, fields, groups, updating)) {
+                boolean allowConstant = fields.stream().noneMatch(field ->
+                        field.steps().size() > 1 && nullableParent(groups.get(field)));
+                fields.forEach(field -> append(out, field, groups.get(field), multipleSources,
+                        preserveParents, allowConstant));
             }
         }
     }
@@ -147,7 +152,7 @@ final class EsqlFieldMappings {
         var nested = new EsqlFieldMappings(sourceParent.javaType(), relativeSources::get, names);
         methods.append("\n    @Named(").append(stringLiteral(name)).append(")\n")
                 .append("    @BeanMapping(ignoreByDefault = true)\n");
-        nested.appendGrouped(methods, relativeTargets, updating, false);
+        nested.appendGrouped(methods, relativeTargets, false, updating, false);
         methods.append("    protected abstract ");
         if (updating) {
             methods.append("void ").append(name).append('(').append(sourceParent.javaType())
@@ -191,7 +196,7 @@ final class EsqlFieldMappings {
         return field.steps().subList(0, field.steps().size() - 1).stream().allMatch(Step::required);
     }
 
-    private void namedMethod(String name, Field target, List<Statement> rules, Field scalar) {
+    private void namedMethod(String name, Field target, List<Statement> rules, Field scalar, Set<Field> inputs) {
         var type = target.steps().getLast().javaType();
         methods.append("\n    @Named(").append(stringLiteral(name)).append(")\n")
             .append("    protected ").append(type).append(' ').append(name).append('(')
@@ -199,6 +204,17 @@ final class EsqlFieldMappings {
             .append(") {\n");
         if (rules.getLast() instanceof Assign assign && assign.value() instanceof Coalesce coalesce) {
             appendCoalesce(coalesce, scalar);
+        } else if (rules.getLast() instanceof Assign assign && assign.value() instanceof Operation choice
+                && choice.op() == Op.CHOICE) {
+            var locals = new HashMap<Field, String>();
+            if (scalar == null) {
+                for (var field : inputs) {
+                    var variable = uniqueName("input", field);
+                    locals.put(field, variable);
+                    methods.append("        var ").append(variable).append(" = ").append(readInput(field)).append(";\n");
+                }
+            }
+            appendReturn(choice, field -> scalar == null ? locals.get(field) : "value", "        ");
         } else if (rules.getLast() instanceof Assign assign) {
             methods.append("        return ").append(expression(assign.value(), scalar)).append(";\n");
         } else if (rules.size() == 1 && rules.getFirst() instanceof Branch branch
@@ -214,6 +230,18 @@ final class EsqlFieldMappings {
             methods.append("        return result;\n");
         }
         methods.append("    }\n");
+    }
+
+    private void appendReturn(Value value, Function<Field, String> read, String indent) {
+        if (value instanceof Operation choice && choice.op() == Op.CHOICE) {
+            var args = choice.arguments();
+            methods.append(indent).append("if (").append(render(args.getFirst(), read)).append(") {\n");
+            appendReturn(args.get(1), read, indent + "    ");
+            methods.append(indent).append("}\n");
+            appendReturn(args.get(2), read, indent);
+        } else {
+            methods.append(indent).append("return ").append(render(value, read)).append(";\n");
+        }
     }
 
     private void appendCoalesce(Coalesce coalesce, Field scalar) {
@@ -276,12 +304,16 @@ final class EsqlFieldMappings {
     }
 
     private String expression(Value value, Field scalar) {
+        return render(value, field -> scalar == null ? readInput(field) : "value");
+    }
+
+    private String render(Value value, Function<Field, String> readField) {
         return switch (value) {
-            case EsqlMapping.Operation operation -> strings.render(operation, argument -> expression(argument, scalar));
+            case EsqlMapping.Operation operation -> strings.render(operation, argument -> render(argument, readField));
             case EsqlMapping.NullValue ignored -> "(java.lang.String) null";
             case Text text -> stringLiteral(text.value());
-            case Read read -> scalar == null ? readInput(binding.apply(read.path())) : "value";
-            case Coalesce coalesce -> coalesce(coalesce, argument -> expression(argument, scalar));
+            case Read read -> readField.apply(binding.apply(read.path()));
+            case Coalesce coalesce -> coalesce(coalesce, argument -> render(argument, readField));
             default -> throw new IllegalArgumentException("Expected a field expression");
         };
     }
@@ -290,8 +322,9 @@ final class EsqlFieldMappings {
         if (field.steps().size() == 1) {
             return "input." + field.steps().getFirst().getter() + "()";
         }
-        var result = new StringBuilder("java.util.Optional.of(input)");
-        for (var step : field.steps()) {
+        var result = new StringBuilder("java.util.Optional.ofNullable(input.")
+                .append(field.steps().getFirst().getter()).append("())");
+        for (var step : field.steps().subList(1, field.steps().size())) {
             result.append(".map(node -> node.").append(step.getter()).append("())");
         }
         return result.append(".orElse(null)").toString();

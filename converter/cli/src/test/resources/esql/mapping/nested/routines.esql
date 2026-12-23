@@ -1,0 +1,40 @@
+CREATE COMPUTE MODULE NestedRoutines
+  CREATE FUNCTION Main() RETURNS BOOLEAN
+  BEGIN
+    DECLARE origin REFERENCE TO InputRoot.XMLNSC.Item;
+    DECLARE dest REFERENCE TO OutputRoot.XMLNSC.Result;
+
+    CALL FillMeta(origin.Info, dest.Meta);
+    SET dest.Meta.Kind = Classify(origin.Info);
+    SET dest.Meta.Caption = COALESCE(origin.Optional."Short-Text", origin.Info."Long-Text", '');
+    SET dest.Extra.Note = origin.Optional.Text;
+    RETURN TRUE;
+  END;
+
+  CREATE PROCEDURE FillMeta(IN info REFERENCE, INOUT meta REFERENCE)
+  BEGIN
+    SET meta.Key = info.Code;
+    SET meta.Label VALUE = info.Title;
+    SET meta.Source = 'exhibit';
+  END;
+
+  CREATE FUNCTION Classify(IN info REFERENCE) RETURNS CHARACTER
+  BEGIN
+    DECLARE kind CHARACTER;
+    DECLARE initial CHARACTER SUBSTRING(TRIM(info.Code) FROM 1 FOR 1);
+    IF initial = 'A' OR initial = 'F' THEN
+      SET kind = 'featured';
+    ELSEIF info.Title IS NOT NULL THEN
+      SET kind = SizeClass(info.Title);
+    ELSE
+      SET kind = 'untitled';
+    END IF;
+    RETURN kind;
+  END;
+
+  CREATE FUNCTION SizeClass(IN title CONSTANT CHAR) RETURNS CHAR
+  BEGIN
+    DECLARE size CONSTANT INTEGER LENGTH(title);
+    RETURN CASE WHEN size = 8 THEN 'extended' ELSE 'standard' END;
+  END;
+END MODULE;

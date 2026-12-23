@@ -23,14 +23,18 @@ public final class EsqlLoopParser {
             "ELSEIF", "TRUE", "FALSE", "NULL", "CARDINALITY", "COALESCE");
 
     private enum Kind {
-        INPUT, OUTPUT, INTEGER, CHARACTER, NAMESPACE, ENVIRONMENT
+        INPUT, OUTPUT, INTEGER, CHARACTER, NAMESPACE, ENVIRONMENT, ROW
     }
 
-    private record Local(Kind kind, String symbol) {
+    private record Local(Kind kind, String symbol, EsqlMapping.Path inherited) {
+        Local(Kind kind, String symbol) {
+            this(kind, symbol, null);
+        }
     }
 
     private final List<Token> tokens;
     private final Deque<Map<String, Local>> scopes = new ArrayDeque<>();
+    private Set<String> rowValues = Set.of();
     private int index;
     private int sequence;
 
@@ -43,7 +47,42 @@ public final class EsqlLoopParser {
     }
 
     static Program parse(String source, EsqlRoutineExpansion.Expanded expanded) {
-        return new EsqlLoopParser(source, expanded).program();
+        var parser = new EsqlLoopParser(source, expanded);
+        if (parser.hasDatabaseAccess()) {
+            return parser.afterLookups(EsqlMapStructParser.beforeLoop(source, expanded));
+        }
+        return parser.program();
+    }
+
+    private boolean hasDatabaseAccess() {
+        for (int i = 0; i + 2 < tokens.size(); i++) {
+            var word = tokens.get(i).text();
+            if (word.equalsIgnoreCase("FROM") && tokens.get(i + 1).text().equalsIgnoreCase("Database")
+                    && tokens.get(i + 2).text().equals(".")) {
+                return true;
+            }
+            if (word.equalsIgnoreCase("DECLARE") && tokens.get(i + 2).text().equalsIgnoreCase("ROW")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Program afterLookups(EsqlMapStructParser.Prefix prefix) {
+        while (current().start() < prefix.loopOffset()) {
+            index++;
+        }
+        var outer = new HashMap<String, Local>();
+        prefix.namespaces().forEach((name, uri) -> outer.put(name, new Local(Kind.NAMESPACE, uri)));
+        prefix.strings().forEach((name, symbol) -> outer.put(name, new Local(Kind.CHARACTER, symbol)));
+        prefix.environmentAliases().forEach((name, symbol) -> outer.put(name, new Local(Kind.ENVIRONMENT, symbol)));
+        sequence = prefix.nextSlot();
+        prefix.rows().forEach(name -> outer.put(name, new Local(Kind.ROW, name)));
+        rowValues = prefix.rowValues();
+        prefix.aliases().forEach((name, path) -> outer.put(name, new Local(
+                path.root() == EsqlMapping.Root.INPUT ? Kind.INPUT : Kind.OUTPUT, name, path)));
+        scopes.push(outer);
+        return body(prefix.program().moduleName(), prefix.program());
     }
 
     private Program program() {
@@ -53,6 +92,10 @@ public final class EsqlLoopParser {
         String module = identifier().text();
         namespaces();
         expect("CREATE", "FUNCTION", "Main", "(", ")", "RETURNS", "BOOLEAN", "BEGIN");
+        return body(module, null);
+    }
+
+    private Program body(String module, EsqlMapping.Program prefix) {
         var statements = block(0);
         if (accept("RETURN")) {
             if (!accept("FALSE")) {
@@ -64,7 +107,7 @@ public final class EsqlLoopParser {
         if (!at("")) {
             throw current().error("expected end of module");
         }
-        return new Program(module, statements);
+        return new Program(module, statements, prefix);
     }
 
     private void namespaces() {
@@ -292,6 +335,9 @@ public final class EsqlLoopParser {
 
     private Value atom(int depth) {
         var start = current();
+        if ((at("THE") || at("EXISTS")) && tokens.get(index + 1).text().equals("(")) {
+            throw start.error("Database lookups inside or after a loop require manual mapping");
+        }
         if (environmentReference()) {
             return new EnvironmentRead(environmentPath(false));
         }
@@ -354,6 +400,20 @@ public final class EsqlLoopParser {
             index++;
             return new CharacterVariable(local.symbol());
         }
+        if (local != null && local.kind() == Kind.ROW) {
+            index++;
+            String row = local.symbol();
+            expect(".");
+            String column = fieldName();
+            while (accept(".")) {
+                row += "." + column;
+                column = fieldName();
+            }
+            if (!rowValues.contains(row)) {
+                throw start.error("ROW field requires a previous row lookup: " + row);
+            }
+            return new RowRead(row, column);
+        }
         return new Read(reference(false, depth));
     }
 
@@ -395,7 +455,11 @@ public final class EsqlLoopParser {
         index++;
         Root root = Root.ALIAS;
         var steps = new ArrayList<Step>();
-        if (local == null) {
+        if (local != null && local.inherited() != null) {
+            var path = local.inherited();
+            root = path.root() == EsqlMapping.Root.INPUT ? Root.INPUT : Root.OUTPUT;
+            path.segments().forEach(segment -> steps.add(new Step(segment, null)));
+        } else if (local == null) {
             root = origin == Kind.INPUT ? Root.INPUT : Root.OUTPUT;
             expect(".");
             if (!current().text().equals("XMLNSC")) {
@@ -433,7 +497,7 @@ public final class EsqlLoopParser {
         if (collection && (steps.isEmpty() || steps.getLast().index() != Selection.ALL)) {
             throw head.error("expected a collection path ending in []");
         }
-        return new Ref(position(head), root, local == null ? null : local.symbol(), steps);
+        return new Ref(position(head), root, root == Root.ALIAS ? local.symbol() : null, steps);
     }
 
     private String namespace(Token prefix) {

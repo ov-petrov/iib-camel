@@ -12,6 +12,10 @@ final class EsqlStringJava {
 
     private final EnumSet<Op> used = EnumSet.noneOf(Op.class);
 
+    void require(Op op) {
+        used.add(op);
+    }
+
     String render(Operation operation, Function<Value, String> render) {
         var args = operation.arguments();
         String first = render.apply(args.getFirst());
@@ -45,10 +49,6 @@ final class EsqlStringJava {
 
     private static int number(Value argument) {
         return Integer.parseInt(((Text) argument).value());
-    }
-
-    static String helpers() {
-        return helpers(EnumSet.of(Op.TRIM, Op.LENGTH, Op.SUBSTRING));
     }
 
     String usedHelpers() {

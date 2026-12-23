@@ -499,7 +499,7 @@ public final class EsqlFlowProjection {
             if (matches(start + 2, "CHARACTER") || matches(start + 2, "CHAR")) {
                 characterLocals.add(referenceName(start + 1));
                 retainLocal(start, guards);
-            } else if (!iterative && matches(start + 2, "ROW", ";")) {
+            } else if (matches(start + 2, "ROW", ";")) {
                 retainLocal(start, guards);
             } else if (iterative && matches(start + 2, "INTEGER")) {
                 iterativeDeclarations++;
@@ -510,7 +510,7 @@ public final class EsqlFlowProjection {
         } else if (matches(start, "CALL")) {
             var call = routines.callAt(start + 1);
             var callee = call == null ? null : routines.resolve(call, module);
-            if (!iterative && call != null && EsqlRowProcedures.supports(tokens, callee)
+            if (call != null && EsqlRowProcedures.supports(tokens, callee)
                 && !callHasInto(call)) {
                 if (argumentCount(call) != EsqlRowProcedures.inputs(tokens, callee) + 1) {
                     reject(start, "Incorrect procedure argument count", guards);

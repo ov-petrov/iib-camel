@@ -34,6 +34,23 @@ public final class EsqlMapStructParser {
         return new Parser(source, true, expanded).parse();
     }
 
+    record Prefix(Program program, int loopOffset, Map<String, Path> aliases, Map<String, String> namespaces,
+                  Map<String, String> strings, Set<String> rows, Set<String> rowValues,
+                  Map<String, String> environmentAliases, int nextSlot) {
+    }
+
+    static Prefix beforeLoop(String source, EsqlRoutineExpansion.Expanded expanded) {
+        var parser = new Parser(source, true, expanded);
+        var name = parser.header();
+        var statements = parser.statements(0, true, true);
+        if (!parser.current.is("FOR") && !parser.current.is("REPEAT")) {
+            throw error(parser.current.position(), "Expected a top-level loop after database lookups");
+        }
+        return new Prefix(new Program(name, statements), parser.lexer.index - parser.current.text().length(),
+                parser.aliases, parser.namespaces, parser.stringVariables, parser.rows, parser.rowValues,
+                parser.environmentAliases, parser.nextSlot);
+    }
+
     static List<Statement> draftStatements(String source, Map<String, Path> aliases, Map<String, String> namespaces) {
         var parser = draftParser(source, aliases, namespaces);
         var result = new ArrayList<Statement>();
@@ -107,7 +124,7 @@ public final class EsqlMapStructParser {
             current = lexer.next();
         }
 
-        Program parse() {
+        private String header() {
             while (current.is("DECLARE")) {
                 declaration(null);
             }
@@ -126,7 +143,12 @@ public final class EsqlMapStructParser {
             expect("RETURNS");
             expect("BOOLEAN");
             expect("BEGIN");
-            List<Statement> statements = statements(0, true);
+            return moduleName;
+        }
+
+        Program parse() {
+            var moduleName = header();
+            List<Statement> statements = statements(0, true, false);
             if (!payloadMode || current.is("RETURN")) {
                 expect("RETURN");
                 if (!payloadMode || !accept("FALSE")) {
@@ -178,15 +200,17 @@ public final class EsqlMapStructParser {
             } else {
                 throw error(current.position(), statements == null
                         ? "only NAMESPACE declarations are supported outside Main"
-                        : payloadMode ? "only NAMESPACE, REFERENCE and CHARACTER declarations are supported here"
+                        : payloadMode ? "only NAMESPACE, REFERENCE, ROW and CHARACTER declarations are supported here"
                         : "only NAMESPACE and REFERENCE declarations are supported here");
             }
         }
 
-        private List<Statement> statements(int depth, boolean topLevel) {
+        private List<Statement> statements(int depth, boolean topLevel, boolean stopAtLoop) {
             List<Statement> result = new ArrayList<>();
             while (!current.is("END") && !(topLevel ? current.is("RETURN") : current.is("ELSE") || current.is("ELSEIF"))) {
-                if (current.is("SET")) {
+                if (stopAtLoop && (current.is("FOR") || current.is("REPEAT"))) {
+                    break;
+                } else if (current.is("SET")) {
                     result.add(assignment());
                 } else if (current.is("IF")) {
                     result.add(branch(depth));
@@ -361,7 +385,7 @@ public final class EsqlMapStructParser {
             environmentAliases = new HashMap<>(outerReferences);
             stringVariables = new HashMap<>(outerVariables);
             try {
-                return statements(depth, false);
+                return statements(depth, false, false);
             } finally {
                 environmentAliases = outerReferences;
                 stringVariables = outerVariables;
@@ -542,21 +566,44 @@ public final class EsqlMapStructParser {
             expect("WHERE");
             var keys = new ArrayList<LookupKey>();
             do {
-                String keyColumn;
-                Value key;
-                if (current.text().equals(alias)) {
-                    keyColumn = column(alias);
-                    expect(Kind.EQUAL, "'='");
-                    key = value();
-                } else {
-                    key = value();
-                    expect(Kind.EQUAL, "'='");
-                    keyColumn = column(alias);
-                }
-                keys.add(new LookupKey(keyColumn, key));
+                keys.add(lookupKey(alias));
             } while (accept("AND"));
             expect(Kind.RPAREN, "')' after the lookup predicates");
             return new Lookup(position, table, column, keys, kind);
+        }
+
+        private LookupKey lookupKey(String alias) {
+            if (current.text().equals(alias)) {
+                var name = column(alias);
+                expect(Kind.EQUAL, "'='");
+                return new LookupKey(name, value());
+            }
+            if (accept("CONTAINS")) {
+                expect(Kind.LPAREN, "'('");
+                delimiter();
+                expect(Kind.CONCAT, "'||'");
+                var name = column(alias);
+                expect(Kind.CONCAT, "'||'");
+                delimiter();
+                expect(Kind.COMMA, "','");
+                delimiter();
+                expect(Kind.CONCAT, "'||'");
+                var key = operand();
+                expect(Kind.CONCAT, "'||'");
+                delimiter();
+                expect(Kind.RPAREN, "')'");
+                return new LookupKey(name, key, LookupPredicate.COMMA_DELIMITED_CONTAINS);
+            }
+            var key = value();
+            expect(Kind.EQUAL, "'='");
+            return new LookupKey(column(alias), key);
+        }
+
+        private void delimiter() {
+            var token = expect(Kind.STRING, "a comma delimiter");
+            if (!token.text().equals(",")) {
+                throw error(token.position(), "expected a comma delimiter in CONTAINS");
+            }
         }
 
         private String column(String alias) {

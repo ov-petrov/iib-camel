@@ -185,6 +185,11 @@ final class EsqlLookupTrace {
                 yield new Origin(Set.of(lookup), keyOrigins);
             }
             case EsqlMapping.RowRead row -> state.locals.getOrDefault(row.symbol(), EMPTY);
+            case Operation operation when operation.op() == Op.CHOICE -> {
+                var args = operation.arguments();
+                var choices = value(args.getFirst(), state).all();
+                yield value(args.get(1), state).merge(value(args.get(2), state)).guardedBy(choices);
+            }
             case EsqlMapping.Operation operation -> operation.arguments().stream()
                 .map(argument -> value(argument, state)).reduce(EMPTY, Origin::merge);
             case Coalesce coalesce -> coalesce.arguments().stream()

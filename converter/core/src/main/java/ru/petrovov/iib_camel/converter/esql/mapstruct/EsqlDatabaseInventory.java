@@ -23,7 +23,8 @@ final class EsqlDatabaseInventory {
             }
             if (at(tokens, i, "PASSTHRU")) {
                 result.add(event("DB_MANUAL", token, source, tokens, i, i,
-                        "PASSTHRU: нельзя подтвердить, что SQL только читает. Интерфейс не генерируется."));
+                        "Проверьте SQL из PASSTHRU вручную. Для распознанной процедуры с результатом ROW "
+                        + "см. раздел «Интерфейс справочников»."));
             } else if (at(tokens, i, "DATABASE") && ".".equals(tokens.get(i + 1).text())) {
                 int start = i;
                 boolean write = false;

@@ -117,6 +117,20 @@ public class EsqlXsdMapStructGeneratorTest {
     }
 
     @Test
+    void emitsBeanPathsInTheNestedMapperAndQualifiesTheCalculatedProperty() {
+        var program = new Program("Synthetic", List.of(
+                new Assign(AT, OUTPUT_VALUE, new Read(INPUT_VALUE)),
+                new Assign(AT, OUTPUT_SNAPSHOT, new EsqlMapping.Coalesce(List.of(
+                        new Read(INPUT_REPLACEMENT), new Read(INPUT_VALUE), new Text(""))))));
+        var java = generate(program, OUTPUT);
+        assertTrue(java.contains("@BeanMapping(ignoreByDefault = true)"), java);
+        assertTrue(java.contains("@Mapping(target = \"group\", source = \"details\", qualifiedByName = \"mapGroup\")"), java);
+        assertTrue(java.contains("@Mapping(target = \"detail.value\", source = \"value\")"), java);
+        assertTrue(java.contains("@Mapping(target = \"snapshot\", source = \".\", qualifiedByName = \"mapSnapshot\")"), java);
+        assertTrue(java.contains("@Named(\"mapSnapshot\")"), java);
+    }
+
+    @Test
     void generatedMapStructAppliesOrderedEffectsAndCreatesOnlyPresentContainers(@TempDir Path temp) throws Exception {
         var program = new Program("Synthetic", List.of(
                 new Assign(AT, OUTPUT_VALUE, new Read(INPUT_VALUE)),

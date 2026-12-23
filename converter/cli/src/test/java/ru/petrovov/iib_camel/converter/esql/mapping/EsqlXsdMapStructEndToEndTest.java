@@ -90,20 +90,98 @@ class EsqlXsdMapStructEndToEndTest {
         assertGeneratedMapping(generation, "plain", false, "featured", "standard");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", "--split-flow", "--draft-mapper"})
+    void mapsNestedPropertiesAndConditionalBranchesWithoutImplicitCopies(String mode) throws Exception {
+        checkNestedMapping("map.esql", mode);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "--split-flow", "--draft-mapper"})
+    void executesProcedureAndNestedFunctionsCalledFromMain(String mode) throws Exception {
+        checkNestedMapping("routines.esql", mode);
+    }
+
+    private void checkNestedMapping(String file, String mode) throws Exception {
+        var generation = stageSources(fixtureText("nested/" + file),
+                fixtureText("nested/source.xsd"), fixtureText("nested/target.xsd"));
+        var result = mode.isEmpty() ? generate(generation) : generate(generation, mode);
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        boolean draft = mode.equals("--draft-mapper");
+        var name = draft ? "EsqlMapperDraft.java" : "EsqlMapper.java";
+        var mapper = Files.readString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/" + name));
+        assertTrue(mapper.contains("@Mapping(target = \"meta.key\", source = \"info.code\")"), mapper);
+        assertTrue(mapper.contains("@Mapping(target = \"meta.label\", source = \"info.title\")"), mapper);
+        assertTrue(mapper.contains("@Mapping(target = \"meta.source\", constant = \"exhibit\")"), mapper);
+        for (String method : List.of("mapMetaKind", "mapMetaCaption")) {
+            assertTrue(mapper.contains("@Named(\"" + method + "\")"), mapper);
+            assertTrue(mapper.contains("qualifiedByName = \"" + method + "\""), mapper);
+        }
+        assertFalse(mapper.contains("state.value"), mapper);
+        assertFalse(mapper.contains("TODO"), mapper);
+        var examples = new ArrayList<Example>();
+        for (String scenario : List.of("featured", "standard", "absent", "empty")) {
+            var prefix = "nested/" + scenario + "/";
+            examples.add(new Example(fixture(prefix + "input.xml"), fixture(prefix + "expected.xml"), Map.of()));
+        }
+        if (file.equals("routines.esql")) {
+            examples.add(example("<Item><Info><Code> B </Code><Title>1234567😀</Title></Info></Item>", """
+                    <Result><Meta><Kind>extended</Kind><Key> B </Key><Label>1234567😀</Label>
+                    <Source>exhibit</Source><Caption/></Meta></Result>
+                    """));
+        }
+        if (draft) {
+            assertDraftXml(generation, new QName("Item"), new QName("Result"), examples.toArray(Example[]::new));
+        } else {
+            assertGeneratedMapping(generation, false, examples);
+        }
+    }
+
     @Test
-    void mapsNestedPropertiesAndConditionalBranchesWithoutImplicitCopies() throws Exception {
-        var generation = stage("nested");
+    void mapsNestedConstantsEvenWhenTheSourceOfASiblingIsAbsent() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE src REFERENCE TO InputRoot.XMLNSC.Item;
+                  DECLARE dst REFERENCE TO OutputRoot.XMLNSC.Result;
+                  SET dst.Extra.Note = src.Optional.Text;
+                  SET dst.Extra.Source = 'exhibit';
+                  RETURN TRUE;
+                END; END MODULE;
+                """, fixtureText("nested/source.xsd"), """
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                  <xs:element name="Result"><xs:complexType><xs:sequence>
+                    <xs:element name="Extra"><xs:complexType><xs:sequence>
+                      <xs:element name="Note" type="xs:string" minOccurs="0"/>
+                      <xs:element name="Source" type="xs:string"/>
+                    </xs:sequence></xs:complexType></xs:element>
+                  </xs:sequence></xs:complexType></xs:element>
+                </xs:schema>
+                """);
         var result = generate(generation);
         assertEquals(0, result.exitCode(), result.diagnostics());
-        var mapper = Files.readString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapper.java"));
-        assertTrue(mapper.contains("Mapping(target = \"meta.key\", source = \"info.code\")"), mapper);
-        assertTrue(mapper.contains("Mapping(target = \"meta.label\", source = \"info.title\")"), mapper);
-        assertTrue(mapper.contains("Named(\"mapMetaCaption\")"), mapper);
-        assertTrue(mapper.contains("qualifiedByName = \"mapMetaCaption\""), mapper);
-        assertTrue(mapper.contains("constant = \"exhibit\""), mapper);
-        assertTrue(mapper.contains("qualifiedByName"), mapper);
-        assertFalse(mapper.contains("state.value"), mapper);
-        assertGeneratedMapping(generation, "nested", false, "featured", "standard", "absent", "empty");
+        assertGeneratedMapping(generation, false, List.of(
+                example(fixtureText("nested/absent/input.xml"),
+                        "<Result><Extra><Source>exhibit</Source></Extra></Result>"),
+                example(fixtureText("nested/featured/input.xml"),
+                        "<Result><Extra><Note>note</Note><Source>exhibit</Source></Extra></Result>")));
+    }
+
+    @Test
+    void preservesQuotedConstantsAndAnEmptyStringInGeneratedJava() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE dest REFERENCE TO OutputRoot.XMLNSC.Print;
+                  SET dest.Id = InputRoot.XMLNSC.Paint.Code;
+                  SET dest.Caption = 'Mira''s "Sky" \\ 3';
+                  SET dest.Note = '';
+                  RETURN TRUE;
+                END; END MODULE;
+                """, simpleDraftSchema("Paint", "Code"), simpleDraftSchema("Print", "Id", "Caption", "Note"));
+        var result = generate(generation);
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        assertGeneratedMapping(generation, false, List.of(example("<Paint><Code>X</Code></Paint>", """
+                <Print><Id>X</Id><Caption>Mira's "Sky" \\ 3</Caption><Note/></Print>
+                """)));
     }
 
     @Test
@@ -865,6 +943,116 @@ class EsqlXsdMapStructEndToEndTest {
         assertTrue(report.contains("CONTINUE HANDLER") && report.contains("RESIGNAL;"), report);
         assertTrue(report.contains("Условие не определено."), report);
         assertFalse(report.contains("Неявный выход через терминал"), report);
+    }
+
+    @Test
+    void passesProcedureArgumentsAndCombinesRowFieldsWithScalarLookups() throws Exception {
+        var esql = fixtureText("lookups/map.esql");
+        var scalar = esql.substring(0, esql.indexOf("FOR chip")) + esql.substring(esql.indexOf("RETURN TRUE;"));
+        var generation = stageSources(scalar,
+                simpleDraftSchema("Paint", "Code", "Group"), simpleDraftSchema("Print", "Id", "Label", "Kind"));
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+
+        var calls = new ArrayList<String>();
+        InvocationHandler repository = (_, method, args) -> {
+            calls.add(method.getName() + Arrays.toString(args));
+            return switch (method.getName()) {
+                case "lookup1" -> "A".equals(args[0]) ? "  warm  " : "";
+                case "lookup2" -> " A ".equals(args[0]) ? Map.of("Caption", "") : null;
+                case "lookup3" -> "cool".equals(args[1]) ? Map.of("Name", "blue") : Map.of();
+                case "lookup4" -> "B".equals(args[0]);
+                default -> throw new AssertionError(method.getName());
+            };
+        };
+        assertGeneratedMapping(generation, false, List.of(
+                example("<Paint><Code> A </Code><Group>earth</Group></Paint>",
+                        "<Print><Id> A </Id><Label/><Kind>found</Kind></Print>"),
+                example("<Paint><Code>B</Code><Group>cool</Group></Paint>",
+                        "<Print><Id>B</Id><Label>blue</Label><Kind>found</Kind></Print>"),
+                example("<Paint/>", "<Print><Label>neutral</Label><Kind>missing</Kind></Print>")), repository);
+        assertEquals(List.of(
+                "lookup1[A]", "lookup2[ A , primary]", "lookup3[warm, earth]",
+                "lookup1[B]", "lookup2[B, primary]", "lookup3[neutral, cool]", "lookup4[B]",
+                "lookup2[null, primary]"), calls);
+
+        var report = Files.readString(generation.output().resolve("flow-report.md"));
+        assertTrue(report.contains("CALL FindShade"), report);
+        assertTrue(report.contains("Map<String, String>"), report);
+        assertTrue(report.contains("EXISTS (boolean)"), report);
+        assertTrue(report.contains("CONTAINS(',' || Groups || ',', ',' || key2 || ',')"), report);
+    }
+
+    @Test
+    void reusesScalarAndRowLookupsInTheFollowingLoop() throws Exception {
+        var generation = stage("lookups");
+        var result = generate(generation, "--split-flow");
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        var mapper = Files.readString(generation.output().resolve("ru/petrovov/iib_camel/esql/generated/EsqlMapper.java"));
+        assertTrue(mapper.contains("Mapping(target = \"id\", source = \"input.code\")"), mapper);
+        assertTrue(mapper.contains("Mapping(target = \"name\", source = \".\", qualifiedByName = "), mapper);
+
+        var calls = new ArrayList<String>();
+        assertGeneratedMapping(generation, false, List.of(
+                example("""
+                        <Paint><Code>B</Code><Group>cool</Group>
+                          <Chip><Code>1</Code><Name/></Chip><Chip><Code>2</Code></Chip>
+                        </Paint>
+                        """, """
+                        <Print><Id>B</Id><Label>blue</Label><Kind>found</Kind>
+                          <Sample><Id>1</Id><Name/><Category>ice</Category></Sample>
+                          <Sample><Id>2</Id><Name>blue</Name><Category>ice</Category></Sample>
+                        </Print>
+                        """),
+                example("<Paint><Code>C</Code><Group>cool</Group></Paint>",
+                        "<Print><Id>C</Id><Label>blue</Label><Kind>found</Kind></Print>"),
+                example("<Paint><Code>D</Code><Group>other</Group><Chip><Code>3</Code></Chip></Paint>", """
+                        <Print><Id>D</Id><Label>ice</Label><Kind>found</Kind>
+                          <Sample><Id>3</Id><Name/><Category>ice</Category></Sample>
+                        </Print>
+                        """)),
+                (_, method, args) -> {
+                    calls.add(method.getName());
+                    return switch (method.getName()) {
+                        case "lookup1" -> " ice ";
+                        case "lookup2" -> null;
+                        case "lookup3" -> "cool".equals(args[1]) ? Map.of("Name", "blue") : null;
+                        case "lookup4" -> true;
+                        default -> throw new AssertionError(method.getName());
+                    };
+                });
+        assertEquals(List.of("lookup1", "lookup2", "lookup3", "lookup4",
+                "lookup1", "lookup2", "lookup3", "lookup4",
+                "lookup1", "lookup2", "lookup3", "lookup4"), calls);
+    }
+
+    @Test
+    void rejectsDatabaseAccessWithinTheLoopInsteadOfHoistingIt() throws Exception {
+        var generation = stage("lookups");
+        var esql = Files.readString(generation.esql()).replace("SET sample.Category = hint;",
+                "SET sample.Category = THE(SELECT ITEM T.Name FROM Database.Labels AS T WHERE T.Id = chip.Code);");
+        Files.writeString(generation.esql(), esql);
+        var report = assertReportOnly(generation);
+        assertTrue(report.contains("Database lookups inside or after a loop"), report);
+    }
+
+    @Test
+    void rejectsManualProcedureWithAnOutputArgumentInsteadOfLosingItsWrites() throws Exception {
+        var generation = stageSources("""
+                CREATE COMPUTE MODULE Demo CREATE FUNCTION Main() RETURNS BOOLEAN BEGIN
+                  DECLARE dest REFERENCE TO OutputRoot.XMLNSC.Print;
+                  SET dest.Id = InputRoot.XMLNSC.Paint.Code;
+                  CALL Fill(dest);
+                  RETURN TRUE;
+                END;
+                CREATE PROCEDURE Fill(INOUT result REFERENCE) BEGIN
+                  SET result.Label = 'draft';
+                  PROPAGATE;
+                END;
+                END MODULE;
+                """, simpleDraftSchema("Paint", "Code"), simpleDraftSchema("Print", "Id", "Label"));
+        var report = assertReportOnly(generation);
+        assertTrue(report.contains("CALL с выходным параметром"), report);
     }
 
     @Test

@@ -14,6 +14,7 @@ import java.util.*;
 final class EsqlLoopGenerator {
 
     private static final String STRING = "java.lang.String";
+    private static final String ROW_TYPE = "java.util.Map<java.lang.String, java.lang.String>";
     private static final Set<String> SOAP_NAMESPACES = Set.of(
             "http://schemas.xmlsoap.org/soap/envelope/", "http://www.w3.org/2003/05/soap-envelope");
 
@@ -64,7 +65,34 @@ final class EsqlLoopGenerator {
     private record WriteKey(String owner, String property) {
     }
 
-    private record RowCopy(Cursor source, Cursor target, String from, String to, String calculation, Cursor context) {
+    private record Parameter(String javaType, String java) {
+    }
+
+    private record RowCopy(Parameter source, Cursor target, String from, String to, String calculation, Parameter context) {
+    }
+
+    record Continuation(Program program, Model source, Model target, Set<String> environmentKeys,
+                        EnvironmentFacts environment) {
+        Tail render(String mapperName, Map<String, String> locals, Map<String, String> rows, EsqlStringJava strings) {
+            var generator = new EsqlLoopGenerator(source, target, environmentKeys);
+            generator.scalarType = mapperName + "ScalarValue";
+            generator.environment = environment;
+            generator.rows = rows;
+            generator.strings = strings;
+            var scope = new Scope();
+            locals.forEach((symbol, name) -> scope.variables().put(symbol, new Expression(name, Type.TEXT)));
+            generator.statements(program.statements(), scope, "        ");
+            generator.validate(target, List.of(target.root()), "target", "        ");
+            var body = generator.code.toString();
+            generator.code.setLength(0);
+            generator.code.append(generator.rowMethods);
+            generator.writeMethods();
+            generator.code.append(HELPERS);
+            return new Tail(body, generator.code.toString(), generator.usesEnvironment);
+        }
+    }
+
+    record Tail(String body, String helpers, boolean usesEnvironment) {
     }
 
     private final StringBuilder rowMethods = new StringBuilder();
@@ -75,7 +103,8 @@ final class EsqlLoopGenerator {
     private final Set<String> environmentKeys;
     private EnvironmentFacts environment = new EnvironmentFacts();
     private boolean usesEnvironment;
-    private boolean usesStrings;
+    private EsqlStringJava strings = new EsqlStringJava();
+    private Map<String, String> rows = Map.of();
     private String scalarType;
     private int sequence;
 
@@ -126,9 +155,7 @@ final class EsqlLoopGenerator {
         if (usesEnvironment) {
             EsqlEnvironmentJava.appendTo(code);
         }
-        if (usesStrings) {
-            code.append(EsqlStringJava.helpers());
-        }
+        code.append(strings.usedHelpers());
         code.append(HELPERS);
         line("", "}");
         return code.toString();
@@ -329,8 +356,9 @@ final class EsqlLoopGenerator {
         if (target == null || !target.output()) {
             return null;
         }
-        var sources = new ArrayList<Cursor>();
-        if (!rowInputs(assign.value(), scope, sources) || sources.isEmpty()) {
+        var sources = new ArrayList<Parameter>();
+        if (!rowInputs(assign.value(), scope, sources) || sources.isEmpty()
+                || ROW_TYPE.equals(sources.getFirst().javaType())) {
             return null;
         }
         var output = member(target, assign.target());
@@ -340,7 +368,7 @@ final class EsqlLoopGenerator {
         String to = javaProperty(output.setter(), assign.position());
         var first = sources.getFirst();
         if (assign.value() instanceof Read read) {
-            var input = member(first, read.path());
+            var input = member(scope.references().get(read.path().symbol()), read.path());
             if (input.collection() || !STRING.equals(input.javaType())) {
                 return null;
             }
@@ -351,13 +379,20 @@ final class EsqlLoopGenerator {
         return new RowCopy(first, target, ".", to, calculation, context);
     }
 
-    private boolean rowInputs(Value value, Scope scope, List<Cursor> sources) {
+    private boolean rowInputs(Value value, Scope scope, List<Parameter> sources) {
         return switch (value) {
             case Text ignored -> true;
             case NullValue ignored -> true;
             case Trim trim -> rowInputs(trim.source(), scope, sources);
             case Substring substring -> rowInputs(substring.source(), scope, sources);
             case Coalesce coalesce -> coalesce.arguments().stream().allMatch(item -> rowInputs(item, scope, sources));
+            case RowRead read -> {
+                var row = new Parameter(ROW_TYPE, rows.get(read.symbol()));
+                if (!sources.contains(row)) {
+                    sources.add(row);
+                }
+                yield sources.size() <= 2;
+            }
             case Read read -> {
                 if (!directMember(read.path())) {
                     yield false;
@@ -366,8 +401,13 @@ final class EsqlLoopGenerator {
                 if (from == null || from.output()) {
                     yield false;
                 }
-                if (!sources.contains(from)) {
-                    sources.add(from);
+                var parameter = new Parameter(from.javaType(), from.java());
+                if (!sources.contains(parameter)) {
+                    if (!sources.isEmpty() && ROW_TYPE.equals(sources.getFirst().javaType())) {
+                        sources.addFirst(parameter);
+                    } else {
+                        sources.add(parameter);
+                    }
                 }
                 yield sources.size() <= 2;
             }
@@ -386,7 +426,7 @@ final class EsqlLoopGenerator {
     private int copyFields(List<Statement> statements, int start, RowCopy first, Scope scope, String indent) {
         var fields = new LinkedHashMap<String, RowCopy>();
         fields.put(first.to(), first);
-        Cursor context = first.context();
+        Parameter context = first.context();
         int end = start + 1;
         while (end < statements.size() && statements.get(end) instanceof Assign assign) {
             var copy = rowCopy(assign, scope);
@@ -587,6 +627,14 @@ final class EsqlLoopGenerator {
             case NullValue ignored -> new Expression("null", Type.NULL);
             case Variable variable -> variable(scope, variable.symbol(), position);
             case CharacterVariable variable -> variable(scope, variable.symbol(), position);
+            case RowRead read -> {
+                var row = rows.get(read.symbol());
+                if (row == null) {
+                    throw error(position, "Unknown ROW lookup: " + read.symbol());
+                }
+                yield new Expression("(" + row + " == null ? null : " + row + ".get(" + literal(read.column())
+                        + "))", Type.TEXT);
+            }
             case Cardinality cardinality -> new Expression("(long) "
                     + collection(cardinality.collection(), scope).read() + ".size()", Type.INTEGER);
             case Read read -> {
@@ -613,11 +661,11 @@ final class EsqlLoopGenerator {
                     coalesce.arguments().getLast() instanceof Text), Type.TEXT);
             }
             case Trim trim -> {
-                usesStrings = true;
+                strings.require(EsqlMapping.Op.TRIM);
                 yield new Expression("trim(" + typed(trim.source(), Type.TEXT, scope, position) + ")", Type.TEXT);
             }
             case Substring substring -> {
-                usesStrings = true;
+                strings.require(EsqlMapping.Op.SUBSTRING);
                 yield new Expression("substring(" + typed(substring.source(), Type.TEXT, scope, position)
                     + ", " + substring.start() + ", " + substring.length() + ")", Type.TEXT);
             }

@@ -55,10 +55,10 @@ public final class EsqlXsdMapStructCompiler {
         if (iterative && !payloadMode) {
             throw new IllegalArgumentException("List and loop mapping requires --split-flow");
         }
-        var program = iterative ? null : payloadMode ? EsqlMapStructParser.parsePayload(esql, expanded)
-                : EsqlMapStructParser.parse(esql);
         var loopProgram = iterative ? EsqlLoopParser.parse(esql, expanded) : null;
-        var lookups = iterative ? new EsqlLookupPlan(packageName + "." + mapperName + "LookupRepository", List.of())
+        var program = iterative ? loopProgram.prefix() : payloadMode ? EsqlMapStructParser.parsePayload(esql, expanded)
+                : EsqlMapStructParser.parse(esql);
+        var lookups = program == null ? new EsqlLookupPlan(packageName + "." + mapperName + "LookupRepository", List.of())
                 : EsqlLookupPlan.build(program, packageName, mapperName);
         var target = destination.toAbsolutePath().normalize();
         if (target.getParent() == null || Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
@@ -76,7 +76,7 @@ public final class EsqlXsdMapStructCompiler {
 
             String generated;
             Set<String> environmentKeys;
-            if (iterative) {
+            if (program == null) {
                 environmentKeys = new LinkedHashSet<>();
                 generated = EsqlLoopGenerator.generate(loopProgram, packageName, mapperName, source, result,
                         environmentKeys);
@@ -84,11 +84,15 @@ public final class EsqlXsdMapStructCompiler {
                 var resolver = new BindingsResolver(source, result, payloadMode);
                 var assigned = new HashSet<List<QName>>();
                 resolver.check(program.statements(), assigned, Set.of());
-                resolver.checkRequired(assigned);
+                if (!iterative) {
+                    resolver.checkRequired(assigned);
+                }
                 environmentKeys = resolver.environmentKeys;
+                var loops = iterative ? new EsqlLoopGenerator.Continuation(loopProgram, source, result,
+                        environmentKeys, resolver.environment) : null;
                 generated = EsqlXsdMapStructGenerator.generate(program, packageName, mapperName,
                         source.javaType(), result.javaType(), resolver.inputs, resolver.outputs,
-                        resolver.copies, !environmentKeys.isEmpty(), lookups);
+                        resolver.copies, !environmentKeys.isEmpty(), lookups, loops);
             }
 
             var bundle = Files.createDirectory(staging.resolve("bundle"));

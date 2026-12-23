@@ -17,7 +17,11 @@ public final class EsqlLoopModel {
         ALIAS
     }
 
-    public record Program(String moduleName, List<Statement> statements) {
+    public record Program(String moduleName, List<Statement> statements, EsqlMapping.Program prefix) {
+        public Program(String moduleName, List<Statement> statements) {
+            this(moduleName, statements, null);
+        }
+
         public Program {
             statements = List.copyOf(statements);
         }
@@ -102,7 +106,7 @@ public final class EsqlLoopModel {
     }
 
     public sealed interface Value permits Text, IntegerValue, Read, Variable, Cardinality, Arithmetic, NullValue,
-        EnvironmentRead, Coalesce, CharacterVariable, Trim, Substring {
+        EnvironmentRead, Coalesce, CharacterVariable, RowRead, Trim, Substring {
     }
 
     public record Text(String value) implements Value {
@@ -140,6 +144,9 @@ public final class EsqlLoopModel {
     }
 
     public record CharacterVariable(String symbol) implements Value {
+    }
+
+    public record RowRead(String symbol, String column) implements Value {
     }
 
     public record Cardinality(Ref collection) implements Value {

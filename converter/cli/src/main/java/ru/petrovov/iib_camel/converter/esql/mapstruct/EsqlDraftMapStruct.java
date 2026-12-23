@@ -383,15 +383,15 @@ public final class EsqlDraftMapStruct {
         groups.keySet().forEach(tree::add);
         String method = ++blockNumber == 1 ? "mapFields" : "mapFields" + blockNumber;
         boolean preserveParents = updating && groups.entrySet().stream().anyMatch(entry ->
-            entry.getKey().steps().size() > 1 && nullableParent(entry.getValue()));
+            entry.getKey().steps().size() > 1 && mappings.nullableParent(entry.getValue()));
         mappingMethods.append("\n    @BeanMapping(ignoreByDefault = true");
         if (preserveParents) {
             mappingMethods.append(", nullValuePropertyMappingStrategy = org.mapstruct.NullValuePropertyMappingStrategy.IGNORE");
         }
         mappingMethods.append(")\n");
-        mappings.appendGrouped(mappingMethods, groups, updating, preserveParents);
+        mappings.appendGrouped(mappingMethods, groups, false, updating, preserveParents);
         groups.forEach((field, rules) -> {
-            if (preserveParents && field.steps().size() > 1 && nullableParent(rules)) {
+            if (preserveParents && field.steps().size() > 1 && mappings.nullableParent(rules)) {
                 clearPrevious(field, source, indent);
             }
         });
@@ -407,11 +407,6 @@ public final class EsqlDraftMapStruct {
             source.append(indent).append("var target = ").append(method).append("(input);\n")
                 .append(tree.cleanup());
         }
-    }
-
-    private boolean nullableParent(List<Statement> rules) {
-        return rules.getLast() instanceof Assign assign && assign.value() instanceof Read read
-            && !EsqlFieldMappings.requiredParents(EsqlXsdMapStructGenerator.Field.from(field(read.path())));
     }
 
     private static void clearPrevious(EsqlXsdMapStructGenerator.Field field, StringBuilder source, String indent) {
